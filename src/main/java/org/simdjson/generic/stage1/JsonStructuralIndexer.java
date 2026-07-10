@@ -1,0 +1,207 @@
+package org.simdjson.generic.stage1;
+
+import org.simdjson.ErrorCode;
+import org.simdjson.internal.Stage1Mode;
+import org.simdjson.vector.Simd8x64;
+
+import java.lang.foreign.MemorySegment;
+
+/**
+ * Finds the important bits of JSON in 64-byte blocks and adds them to the structural
+ * indexes array. This is the generic (cross-kernel) stage-1 indexer.
+ *
+ * <p>1:1 port of the C++ {@code simdjson::SIMDJSON_IMPLEMENTATION::stage1::json_structural_indexer}
+ * ({@code src/generic/stage1/json_structural_indexer.h}), instantiated for
+ * {@code STEP_SIZE = 64} (the value used by the westmere/haswell/arm64 kernels; the generic
+ * 128-bit species uses {@code step<64>}).
+ *
+ * <p>For every 64-byte block it scans strings and structural characters via
+ * {@link JsonScanner}, validates UTF-8 via {@link Utf8Lookup4}, and writes the previous
+ * block's structural bitmask through {@link BitIndexer}. The {@link #finish} step truncates
+ * the index list to complete documents for streaming modes and installs the padding
+ * sentinels.
+ */
+public final class JsonStructuralIndexer {
+
+    /** The step size (bytes per block) used by this indexer. */
+    public static final int STEP_SIZE = 64;
+
+    private final JsonScanner scanner = new JsonScanner();
+    private final Utf8Lookup4 checker = new Utf8Lookup4();
+    private final BitIndexer indexer;
+
+    /** The previous block's structural bitmask (output from the last {@link #next}). */
+    private long prevStructurals;
+
+    /** Nonzero if unescaped control characters were found inside strings. */
+    private long unescapedCharsError;
+
+    /**
+     * @param structuralIndexes the structural index buffer to fill (must be large enough for
+     *        all indexes plus padding sentinels)
+     */
+    public JsonStructuralIndexer(MemorySegment structuralIndexes) {
+        this.indexer = new BitIndexer(structuralIndexes);
+    }
+
+    /**
+     * Scan the whole buffer, fill {@code structuralIndexes}, and return the result.
+     *
+     * <p>Mirrors {@code json_structural_indexer::index<64>} plus the properties it updates
+     * on the parser. The out parameters {@code nStructuralIndexes} and {@code nextStructuralIndex}
+     * are written via the setters so the caller (a {@code DomParserImpl}) can persist them.
+     *
+     * @param buf                 the JSON input (readable for {@code len} bytes plus padding)
+     * @param len                 the number of meaningful bytes
+     * @param structuralIndexes   the output buffer
+     * @param partial             the stage-1 mode
+     * @param setNStructuralIndexesCallback invoked with the final count of structural indexes
+     * @return {@link ErrorCode#SUCCESS} or an error code
+     */
+    public static ErrorCode index(MemorySegment buf, long len, MemorySegment structuralIndexes,
+                                  Stage1Mode partial, LongSetter setNStructuralIndexesCallback) {
+        // We guard the rest of the code so that we can assume that len > 0 throughout.
+        if (len == 0) {
+            return ErrorCode.EMPTY;
+        }
+        long effectiveLen = len;
+        if (partial.isStreaming()) {
+            effectiveLen = BitManipulation.trimPartialUtf8(buf, len);
+            // If you end up with an empty window after trimming the partial UTF-8 bytes, then
+            // chances are good that you have a UTF-8 formatting error.
+            if (effectiveLen == 0) {
+                return ErrorCode.UTF8_ERROR;
+            }
+        }
+        BufBlockReader reader = new BufBlockReader(buf, effectiveLen, STEP_SIZE);
+        JsonStructuralIndexer indexerRun = new JsonStructuralIndexer(structuralIndexes);
+
+        // Read all but the last block, then take care of the last block.
+        while (reader.hasFullBlock()) {
+            indexerRun.step(reader.fullBlock(), reader);
+        }
+        MemorySegment block = MemorySegment.ofArray(new byte[STEP_SIZE]);
+        if (reader.getRemainder(block) == 0) {
+            return ErrorCode.UNEXPECTED_ERROR;
+        }
+        indexerRun.step(block, reader);
+        return indexerRun.finish(buf, effectiveLen, partial, reader, setNStructuralIndexesCallback);
+    }
+
+    /** Callback style setter for out-parameters (C++ "by reference"). */
+    public interface LongSetter {
+        void set(long value);
+    }
+
+    /**
+     * Scan one 64-byte block. Mirrors {@code step<64>}.
+     */
+    private void step(MemorySegment block, BufBlockReader reader) {
+        Simd8x64 in = Simd8x64.load(block, 0);
+        JsonBlock theBlock = scanner.next(in);
+        next(in, theBlock, reader.blockIndex());
+        reader.advance();
+    }
+
+    /**
+     * Process a scanned block: output the previous block's structurals, cache the current
+     * block's, and accumulate the unescaped-control-character error.
+     */
+    private void next(Simd8x64 in, JsonBlock block, long idx) {
+        long unescaped = in.lteq(0x1F); // bytes <= 0x1F are potential unescaped control chars
+        checker.checkNextInput(in);
+        indexer.write(idx - 64, prevStructurals); // output *last* iteration's structurals
+        prevStructurals = block.structuralStart();
+        unescapedCharsError |= block.nonQuoteInsideString(unescaped);
+    }
+
+    /**
+     * Finish the index scan: write the final iteration's structurals, validate the scanner
+     * and UTF-8 state, install padding sentinels, and (for streaming) truncate to complete
+     * documents.
+     */
+    private ErrorCode finish(MemorySegment buf, long len, Stage1Mode partial, BufBlockReader reader,
+                             LongSetter setNStructuralIndexesCallback) {
+        // Write out the final iteration's structurals.
+        indexer.write(reader.blockIndex() - 64, prevStructurals);
+        boolean unclosed = scanner.finishUnclosed();
+        ErrorCode error = unclosed ? ErrorCode.UNCLOSED_STRING : ErrorCode.SUCCESS;
+        // An unclosed string is tolerated only in streaming modes.
+        if (partial.isStreaming()) {
+            if (error != ErrorCode.SUCCESS && error != ErrorCode.UNCLOSED_STRING) {
+                return error;
+            }
+        } else {
+            if (error != ErrorCode.SUCCESS) {
+                return error;
+            }
+        }
+        boolean haveUnclosedString = (error == ErrorCode.UNCLOSED_STRING);
+
+        if (unescapedCharsError != 0) {
+            return ErrorCode.UNESCAPED_CHARS;
+        }
+        long n = indexer.count();
+        // Install On-Demand padding sentinels: the repeated len and a zero terminator.
+        indexer.writeAt((int) n, len);
+        indexer.writeAt((int) (n + 1), len);
+        indexer.writeAt((int) (n + 2), 0);
+        // A valid JSON file cannot have zero structural indexes - we should have found something.
+        if (n == 0) {
+            return ErrorCode.EMPTY;
+        }
+        if ((long) indexer.readAt((int) (n - 1)) > len) {
+            return ErrorCode.UNEXPECTED_ERROR;
+        }
+
+        long finalN = n;
+        if (partial == Stage1Mode.STREAMING_PARTIAL) {
+            // If we have an unclosed string, then the last structural will be the quote and we
+            // want to make sure to omit it.
+            if (haveUnclosedString) {
+                finalN--;
+                if (finalN == 0) {
+                    return ErrorCode.CAPACITY;
+                }
+            }
+            // Truncate the input to the end of the last complete document (or zero).
+            long newCount = FindNextDocumentIndex.findNextDocumentIndex(buf, indexer.segment(), (int) finalN);
+            if (newCount == 0 && finalN > 0) {
+                if (indexer.readAt(0) == 0) {
+                    // If the buffer is partial and we started at index 0 but the document is
+                    // incomplete, it's too big to parse.
+                    return ErrorCode.CAPACITY;
+                } else {
+                    // It is possible that the document could be parsed, we just had a lot of white space.
+                    finalN = 0;
+                    return ErrorCode.EMPTY;
+                }
+            }
+            finalN = newCount;
+        } else if (partial == Stage1Mode.STREAMING_FINAL) {
+            if (haveUnclosedString) {
+                finalN--;
+            }
+            // Truncate the input to the end of the last complete document (or zero).
+            // People often load their data in bulk without being careful, so trailing garbage
+            // (an unterminated final document) is deliberately ignored.
+            finalN = FindNextDocumentIndex.findNextDocumentIndex(buf, indexer.segment(), (int) finalN);
+            // Store the initial n so the client can tell whether we used truncation.
+            indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
+            // This next line is critical, do not change it unless you understand what you are doing.
+            indexer.writeAt((int) finalN, len);
+            if (finalN == 0) {
+                return ErrorCode.EMPTY;
+            }
+        }
+
+        // UTF-8 validation errors are only meaningful after the whole input is consumed;
+        // the C++ code folds them in here (check_eof + errors()).
+        checker.checkEof();
+        if (checker.hasErrors()) {
+            return ErrorCode.UTF8_ERROR;
+        }
+        setNStructuralIndexesCallback.set(finalN);
+        return ErrorCode.SUCCESS;
+    }
+}

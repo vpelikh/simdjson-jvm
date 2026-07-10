@@ -1,0 +1,198 @@
+package org.simdjson.generic.stage1;
+
+import org.simdjson.internal.SimdArchitecture;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/**
+ * Writes structural indexes from a 64-bit bitmask into the structural_indexes buffer.
+ *
+ * <p>1:1 port of the C++ {@code simdjson::SIMDJSON_IMPLEMENTATION::stage1::bit_indexer}
+ * ({@code src/generic/stage1/json_structural_indexer.h}). It dispatches on the target
+ * architecture, mirroring the C++ {@code SIMDJSON_PREFER_REVERSE_BITS} {@code #if}: on arm64
+ * it bit-reverses the word once and writes via leading-zero counts; on x64 it writes via
+ * trailing-zero / clear-lowest. Both produce identical indexes ({@code idx + bitpos}).
+ */
+public final class BitIndexer {
+
+    /** The structural indexes buffer being filled. */
+    private final MemorySegment segment;
+
+    /** The next slot to write (mirrors the C++ {@code tail} pointer). */
+    private int tail;
+
+    /** Whether to use the arm64 reverse-bits write path ({@code SIMDJSON_PREFER_REVERSE_BITS}). */
+    private final boolean arm64;
+
+    /** The live bit word being flattened by the current {@link #write} call. */
+    private long worker;
+
+    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
+
+    /**
+     * @param segment the structural indexes buffer (must be large enough to hold all indexes,
+     *        plus the padding sentinels)
+     */
+    public BitIndexer(MemorySegment segment) {
+        this(segment, SimdArchitecture.isArm64());
+    }
+
+    /** Create a bit indexer forcing the arm64 or x64 write path (mainly for tests). */
+    BitIndexer(MemorySegment segment, boolean arm64) {
+        this.segment = segment;
+        this.tail = 0;
+        this.arm64 = arm64;
+    }
+
+    /** The number of structural indexes written so far. */
+    public int count() {
+        return tail;
+    }
+
+    /** The structural-indexes segment being filled. */
+    public MemorySegment segment() {
+        return segment;
+    }
+
+    /**
+     * Read the {@code uint32_t} structural index at slot {@code i} directly (bypassing the
+     * write cursor). Mirrors accessing {@code parser.structural_indexes[i]}.
+     */
+    public int readAt(int i) {
+        return segment.get(INT, (long) i * 4);
+    }
+
+    /**
+     * Write a raw {@code uint32_t} at slot {@code i} directly (bypassing the write cursor).
+     * Mirrors assigning {@code parser.structural_indexes[i] = value}.
+     */
+    public void writeAt(int i, long value) {
+        segment.set(INT, (long) i * 4, (int) value);
+    }
+
+    /**
+     * Write one index at {@code tail + slot} and update {@link #worker} (the live bit word).
+     *
+     * <p>Faithful to the C++ {@code bit_indexer::write_index}: on arm64
+     * ({@code SIMDJSON_PREFER_REVERSE_BITS}) the word is already bit-reversed and we use
+     * {@code leading_zeroes} + {@code zero_leading_bit}; on x64 we use
+     * {@code trailing_zeroes} + {@code clear_lowest_bit}. Both yield {@code idx + bitpos}.
+     */
+    private void writeIndex(int slot, long idx) {
+        if (arm64) {
+            int lz = BitManipulation.leadingZeroes(worker);
+            segment.set(INT, (long) (tail + slot) * 4, (int) (idx + lz));
+            worker = BitManipulation.zeroLeadingBit(worker, lz);
+        } else {
+            segment.set(INT, (long) (tail + slot) * 4, (int) (idx + BitManipulation.trailingZeroes(worker)));
+            worker = BitManipulation.clearLowestBit(worker);
+        }
+    }
+
+    /**
+     * Literal port of the C++ {@code write_indexes<START, N>} + {@code write_indexes_stepped<START, END, STEP>}
+     * chain ({@code STEP = 4}, {@code STEP_UNTIL = 24}, the defaults when
+     * {@code SIMDJSON_STRUCTURAL_INDEXER_STEP} is unset).
+     *
+     * <p>Faithful to C++: each unrolled step writes a full group of {@code STEP} indexes
+     * <em>unconditionally</em> (even past the valid {@code n} set bits), recursing only while
+     * {@code (start + STEP) < cnt}. This deliberately writes more indexes than there are set bits
+     * when {@code cnt % STEP != 0}, exactly as documented in the C++ comment ("will potentially
+     * store extra values beyond end of valid bits"); those slots are immediately overwritten by
+     * the next {@link #write} or by the {@code [n] = len} padding sentinels.
+     */
+    private void writeIndexesStepped(long idx, int n) {
+        final int STEP = 4;
+        final int STEP_UNTIL = 24;
+        int start = 0;
+        // write_indexes_stepped<0, STEP_UNTIL, STEP>: at each level write STEP indexes
+        // unconditionally, then recurse while (start+STEP) < END && (start+STEP) < cnt.
+        while (true) {
+            for (int s = 0; s < STEP; s++) {
+                writeIndex(start + s, idx);
+            }
+            if ((start + STEP) < STEP_UNTIL && (start + STEP) < n) {
+                start += STEP;
+            } else {
+                break;
+            }
+        }
+        // write_indexes_stepped returns; the C++ write() then loops i in [STEP_UNTIL, cnt).
+        int i = start + STEP;
+        while (i < n) {
+            writeIndex(i, idx);
+            i++;
+        }
+    }
+
+    /**
+     * Flatten the values in {@code bits}: they are to have the value {@code idx} plus their
+     * position in the bitvector, stored at {@code segment[tail]}, incrementing {@code tail}.
+     *
+     * <p>As in C++, through {@link #writeIndexesStepped} this may write extra values beyond
+     * the end of the valid bits (one padded group of four), so {@code segment} must be large
+     * enough to hold them; {@code tail} advances only by the valid count {@code cnt}.
+     *
+     * <p>Mirrors the C++ {@code #if SIMDJSON_PREFER_REVERSE_BITS} in {@code write()}: the
+     * bit word is bit-reversed once up front on arm64 (the JIT compiles {@code Long.reverse} to
+     * the ARM {@code rbit} instruction), then the per-bit path uses leading-zero counts.
+     *
+     * @param idx  the base byte offset of the block these bits describe
+     * @param bits the bitmask of structural positions within the block
+     */
+    public void write(long idx, long bits) {
+        if (bits == 0) {
+            return;
+        }
+        int cnt = Long.bitCount(bits);
+        // Mirrors the C++ write(): reverse once up front on arm64 (SIMDJSON_PREFER_REVERSE_BITS),
+        // then the stepped chain mutates the live word in place (a field here playing the role of
+        // the C++ by-reference uint64_t& local).
+        worker = arm64 ? BitManipulation.reverseBits(bits) : bits;
+        if (arm64) {
+            // On the arm64 path, write the first four indexes unconditionally and
+            // then continue by groups of two, which wastes less work for the typical block (four to
+            // eight structural characters) than the generic groups-of-four chain.
+            writeIndexesSteppedArm64(idx, cnt);
+        } else {
+            writeIndexesStepped(idx, cnt);
+        }
+        tail += cnt;
+    }
+
+    /**
+     * The arm64-specific {@code bit_indexer::write} body: {@code
+     * write_indexes<0, 4>} (four indexes), then {@code write_indexes_stepped<4, 24, 2>} (groups of
+     * two while fewer than 24 set bits), then the scalar loop from 24.
+     */
+    private void writeIndexesSteppedArm64(long idx, int cnt) {
+        final int STEP_UNTIL = 24;
+        final int STEP = 2;
+        // write_indexes<0, 4>: four indexes unconditionally.
+        for (int s = 0; s < 4; s++) {
+            writeIndex(s, idx);
+        }
+        if (4 < cnt) {
+            // write_indexes_stepped<4, 24, 2>.
+            writeIndexesSteppedRange(idx, 4, STEP_UNTIL, STEP, cnt);
+        }
+        // Past 24: same scalar loop as the generic path.
+        for (int i = STEP_UNTIL; i < cnt; i++) {
+            writeIndex(i, idx);
+        }
+    }
+
+    /**
+     * Literal port of {@code write_indexes_stepped<START, END, STEP>}: write {@code STEP} indexes
+     * at {@code START} unconditionally, then recurse at {@code START + STEP} while
+     * {@code START + STEP < END} and {@code START + STEP < cnt}.
+     */
+    private void writeIndexesSteppedRange(long idx, int start, int end, int step, int cnt) {
+        for (int s = 0; s < step; s++) {
+            writeIndex(start + s, idx);
+        }
+        if (start + step < end && start + step < cnt) {
+            writeIndexesSteppedRange(idx, start + step, end, step, cnt);
+        }
+    }
+}
