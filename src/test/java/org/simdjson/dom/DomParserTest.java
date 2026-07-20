@@ -1,0 +1,669 @@
+package org.simdjson.dom;
+
+import org.junit.jupiter.api.Test;
+import org.simdjson.ErrorCode;
+import org.simdjson.SimdjsonError;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Exercises the DOM API (issue #8): {@link DomParser}, {@link Document},
+ * {@link DomElement}, {@link DomArray}, {@link DomObject} and {@link KeyValuePair}
+ * end to end, through the real two-stage parser.
+ */
+class DomParserTest {
+
+    private static final String DOC =
+            "{\"a\":[1,2,{\"b\":true}],\"c\":\"hello\",\"d\":3.5,\"e\":null,\"f\":-42,\"g\":false}";
+
+    // ------------------------------------------------------------------ basics
+
+    @Test
+    void parsesObjectRoot() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse(DOC);
+            assertEquals(ElementType.OBJECT, root.type());
+            assertTrue(root.isObject());
+            assertFalse(root.isArray());
+            assertFalse(root.isNumber());
+        }
+    }
+
+    @Test
+    void parsesArrayRoot() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[1,2,3]");
+            assertEquals(ElementType.ARRAY, root.type());
+            assertTrue(root.isArray());
+        }
+    }
+
+    @Test
+    void invalidJsonReportsError() {
+        try (DomParser parser = new DomParser()) {
+            assertThrows(SimdjsonError.class, () -> parser.parse("{not json}"));
+        }
+    }
+
+    @Test
+    void truncatedJsonReportsError() {
+        try (DomParser parser = new DomParser()) {
+            assertThrows(SimdjsonError.class, () -> parser.parse("{\"a\":[1,2,"));
+        }
+    }
+
+    @Test
+    void throwsExceptionalValueAccess() {
+        try (DomParser parser = new DomParser()) {
+            // parse errors throw directly (SimdjsonError is a RuntimeException).
+            assertThrows(SimdjsonError.class, () -> parser.parse("{bad}"));
+        }
+    }
+
+    // ------------------------------------------------------------------ scalars
+
+    @Test
+    void readsScalarStrings() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse(DOC);
+            assertEquals("hello", root.atKey("c").getString());
+            assertEquals(5, root.atKey("c").getStringLength());
+            assertTrue(root.atKey("c").isString());
+        }
+    }
+
+    @Test
+    void readsStringWithEscapes() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"k\":\"a\\n\\\"b\\\\c\"}");
+            assertEquals("a\n\"b\\c", root.atKey("k").getString());
+        }
+    }
+
+    @Test
+    void readsIntegers() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"neg\":-42,\"pos\":42,\"max\":9223372036854775807}");
+            assertEquals(-42L, root.atKey("neg").getInt64());
+            assertTrue(root.atKey("neg").isInt64());
+            assertEquals(42L, root.atKey("pos").getInt64());
+            assertEquals(9223372036854775807L, root.atKey("max").getInt64());
+        }
+    }
+
+    @Test
+    void isNumberPredicatesMatchCastability() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"neg\":-42,\"pos\":42,\"u\":18446744073709551615,\"d\":3.5}");
+
+            DomElement neg = root.atKey("neg");
+            DomElement pos = root.atKey("pos");
+            DomElement u = root.atKey("u");
+            DomElement d = root.atKey("d");
+
+            // C++ is_<T>() reports whether get<T>() would succeed. A non-negative INT64 is
+            // also readable as uint64_t and double; a UINT64 in int64 range is also int64_t;
+            // any integer is a double.
+            assertTrue(pos.isInt64());
+            assertTrue(pos.isUint64());   // non-negative INT64 -> get_uint64() succeeds
+            assertTrue(pos.isDouble());   // INT64 -> get_double() succeeds
+            assertTrue(neg.isInt64());
+            assertFalse(neg.isUint64());  // negative INT64 -> get_uint64() fails (NUMBER_OUT_OF_RANGE)
+            assertTrue(neg.isDouble());   // INT64 -> get_double() succeeds
+
+            assertTrue(u.isUint64());
+            assertFalse(u.isInt64());     // UINT64 above Long.MAX_VALUE -> get_int64() fails
+            assertTrue(u.isDouble());     // UINT64 -> get_double() succeeds
+
+            assertTrue(d.isDouble());
+            assertFalse(d.isInt64());
+            assertFalse(d.isUint64());
+
+            assertTrue(pos.isNumber());
+            assertTrue(u.isNumber());
+            assertTrue(d.isNumber());
+        }
+    }
+
+    @Test
+    void readsUint64() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"u\":18446744073709551615}");
+            assertTrue(root.atKey("u").isUint64());
+            assertEquals(-1L, root.atKey("u").getUint64());
+            // Asking for a signed value out of range fails.
+            assertThrows(SimdjsonError.class, root.atKey("u")::getInt64);
+            assertEquals(ErrorCode.NUMBER_OUT_OF_RANGE,
+                    assertThrows(SimdjsonError.class, root.atKey("u")::getInt64).error());
+        }
+    }
+
+    @Test
+    void readsDoubles() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"d\":3.5,\"n\":1e100}");
+            assertTrue(root.atKey("d").isDouble());
+            assertEquals(3.5, root.atKey("d").getDouble(), 1e-12);
+            // Doubles are a distinct tape type; asking for int64 fails (matches C++ simdjson).
+            DomElement intAsDouble = parser.parse("{\"d\":3.0}");
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, intAsDouble.atKey("d")::getInt64).error());
+            assertEquals(3.0, intAsDouble.atKey("d").getDouble(), 1e-12);
+        }
+    }
+
+    @Test
+    void readsBooleans() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"t\":true,\"f\":false}");
+            assertEquals(true, root.atKey("t").getBool());
+            assertEquals(false, root.atKey("f").getBool());
+            assertTrue(root.atKey("t").isBool());
+            assertTrue(root.atKey("t").isBool());
+            assertFalse(root.atKey("t").isNull());
+        }
+    }
+
+    @Test
+    void readsNull() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"n\":null}");
+            DomElement n = root.atKey("n");
+            assertEquals(ElementType.NULL_VALUE, n.type());
+            assertTrue(n.isNull());
+        }
+    }
+
+    @Test
+    void bigIntegerWithNumberAsString() {
+        try (DomParser parser = new DomParser()) {
+            parser.numberAsString(true);
+            DomElement root = parser.parse("{\"big\":123456789012345678901234567890}");
+            assertTrue(root.atKey("big").isBigint());
+            assertEquals("123456789012345678901234567890", root.atKey("big").getBigint());
+        }
+    }
+
+    @Test
+    void incorrectTypeErrors() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"s\":\"hi\",\"n\":5}");
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, root.atKey("s")::getInt64).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, root.atKey("n")::getString).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, root.atKey("s")::getArray).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, root.atKey("s")::getObject).error());
+        }
+    }
+
+    // ------------------------------------------------------------------ arrays
+
+    @Test
+    void arraySizeAndIteration() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":[10,20,30]}");
+            DomArray array = root.atKey("a").getArray();
+            assertEquals(3, array.size());
+            java.util.List<Long> got = new java.util.ArrayList<>();
+            for (DomElement e : array) {
+                got.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(10L, 20L, 30L), got);
+        }
+    }
+
+    @Test
+    void arrayAt() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20,30]");
+            assertEquals(10L, root.at(0).getInt64());
+            assertEquals(30L, root.at(2).getInt64());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.at(3)).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.at(-1)).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, () -> parser.parse("5").at(0)).error());
+        }
+    }
+
+    @Test
+    void emptyArray() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":[]}");
+            DomArray array = root.atKey("a").getArray();
+            assertEquals(0, array.size());
+            assertFalse(array.iterator().hasNext());
+            assertThrows(SimdjsonError.class, () -> array.at(0));
+        }
+    }
+
+    @Test
+    void nestedArrays() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":[[1,2],[3],[4,[5]]]}");
+            DomArray outer = root.atKey("a").getArray();
+            assertEquals(3, outer.size());
+            assertEquals(5L, outer.at(2).getArray().at(1).getArray().at(0).getInt64());
+        }
+    }
+
+    // ------------------------------------------------------------------ objects
+
+    @Test
+    void objectSizeAndIteration() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"x\":1,\"y\":2,\"z\":3}");
+            DomObject obj = root.getObject();
+            assertEquals(3, obj.size());
+            java.util.List<String> keys = new java.util.ArrayList<>();
+            for (KeyValuePair field : obj) {
+                keys.add(field.key());
+            }
+            assertEquals(java.util.List.of("x", "y", "z"), keys);
+        }
+    }
+
+    @Test
+    void objectAtKey() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":1,\"b\":2}");
+            assertEquals(1L, root.atKey("a").getInt64());
+            assertEquals(2L, root.atKey("b").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atKey("zzz")).error());
+        }
+    }
+
+    @Test
+    void objectAtKeyCaseInsensitive() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"Alpha\":1}");
+            DomObject obj = root.getObject();
+            assertEquals(1L, obj.atKeyCaseInsensitive("alpha").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> obj.atKeyCaseInsensitive("betta")).error());
+        }
+    }
+
+    @Test
+    void elementAtKeyCaseInsensitive() {
+        try (DomParser parser = new DomParser()) {
+            // Mirrors C++ element::at_key_case_insensitive: works on an object element and
+            // throws INCORRECT_TYPE on a non-object.
+            DomElement root = parser.parse("{\"Alpha\":1,\"arr\":[2]}");
+            assertEquals(1L, root.atKeyCaseInsensitive("alpha").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atKeyCaseInsensitive("beta")).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class,
+                            () -> root.atKey("arr").atKeyCaseInsensitive("x")).error());
+        }
+    }
+
+    @Test
+    void objectAtKeyCaseInsensitiveIsAsciiOnly() {
+        try (DomParser parser = new DomParser()) {
+            // The ASCII-only comparison must NOT fold non-ASCII characters. U+212A KELVIN
+            // SIGN is folded to 'k' by Java's Unicode equalsIgnoreCase but not by the C++
+            // strncasecmp logic this port mirrors. It appears first, so a Unicode fold would
+            // match it for the lookup "k"; the ASCII-only comparison must skip it and match
+            // the real "k" key (value 2).
+            DomElement root = parser.parse("{\"\u212A\":1,\"k\":2}");
+            DomObject obj = root.getObject();
+            assertEquals(2L, obj.atKeyCaseInsensitive("k").getInt64());
+        }
+    }
+
+    @Test
+    void atKeyMatchesNonAsciiUtf8Keys() {
+        try (DomParser parser = new DomParser()) {
+            // atKey compares raw UTF-8 bytes against the tape (C++ key_equals memcmp), so a
+            // multi-byte key whose char length differs from its byte length must still match.
+            DomElement root = parser.parse("{\"caf\u00e9\":1,\"Cafe\":2}");
+            DomObject obj = root.getObject();
+            assertEquals(1L, obj.atKey("caf\u00e9").getInt64());
+            assertEquals(2L, obj.atKey("Cafe").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> obj.atKey("\u00e9")).error());
+        }
+    }
+
+    @Test
+    void elementEqualityAndOrdering() {
+        try (DomParser parser = new DomParser()) {
+            // Mirrors C++ element::operator== / operator<: equality by tape position, and a
+            // total order by position (element within a document).
+            DomElement root = parser.parse("{\"a\":1,\"b\":[2,3],\"c\":4}");
+            DomObject obj = root.getObject();
+            DomElement a = obj.atKey("a");
+            DomElement aAgain = obj.atKey("a");
+            DomElement c = obj.atKey("c");
+            // Same JSON item reached via two lookups compares equal.
+            assertEquals(a, aAgain);
+            assertEquals(a.hashCode(), aAgain.hashCode());
+            // Different items are not equal.
+            assertNotEquals(a, c);
+            // Ordering follows tape position: "a" precedes "c".
+            assertTrue(a.compareTo(c) < 0);
+            assertTrue(c.compareTo(a) > 0);
+            assertEquals(0, a.compareTo(aAgain));
+        }
+    }
+
+    @Test
+    void emptyObject() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":{}}");
+            DomObject obj = root.atKey("a").getObject();
+            assertEquals(0, obj.size());
+            assertFalse(obj.iterator().hasNext());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> obj.atKey("x")).error());
+        }
+    }
+
+    @Test
+    void objectKeyWithEscapes() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\\nb\":1}");
+            assertEquals(1L, root.atKey("a\nb").getInt64());
+        }
+    }
+
+    @Test
+    void atKeyLongKeysAcrossSimdBoundary() {
+        try (DomParser parser = new DomParser()) {
+            // Keys longer than the preferred SIMD vector length force the vectorized
+            // key-compare loop in TapeRef plus its scalar tail.
+            String longKey = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                    + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"; // 112 chars
+            DomElement root = parser.parse("{\"" + longKey + "\":7}");
+            assertEquals(7L, root.atKey(longKey).getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atKey(longKey + "x")).error());
+            assertEquals(7L, root.atKeyCaseInsensitive(longKey.toUpperCase()).getInt64());
+        }
+    }
+
+    // ------------------------------------------------------------------ json pointer
+
+    @Test
+    void atPointerNavigation() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":[{\"b\":{\"c\":7}}]}");
+            assertEquals(7L, root.atPointer("/a/0/b/c").getInt64());
+            assertEquals(7L, root.atPointer("/a/0/b/c").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/a/0/b/x")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/a/5")).error());
+        }
+    }
+
+    @Test
+    void atPointerEscapes() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a/b\":{\"c~d\":1}}");
+            assertEquals(1L, root.atPointer("/a~1b/c~0d").getInt64());
+            // A literal '~' not followed by 0 or 1 is invalid.
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/a~2")).error());
+        }
+    }
+
+    @Test
+    void atPointerOnArrayWithFieldNameIsIncorrectType() {
+        // C++ array::at_pointer propagates INCORRECT_TYPE from
+        // parse_json_pointer_array_index when the token is a field name, not an index.
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20]");
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/foo")).error());
+        }
+    }
+
+    @Test
+    void atPointerLeadingZeroIndexInvalid() {
+        // A leading '0' followed by more digits is invalid, per C++ jsonpathutil.
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20]");
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/01")).error());
+        }
+    }
+
+    @Test
+    void atPointerUnsignedArrayIndexBoundary() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20]");
+            // The array index is parsed as an unsigned 64-bit value (C++ size_t), so an index
+            // above Long.MAX_VALUE (e.g. 2^63, "9223372036854775808") is a legitimate, huge
+            // index rather than an overflow; the array is simply too short, hence
+            // INDEX_OUT_OF_BOUNDS just like any other out-of-range index.
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/9223372036854775808")).error());
+            // Long.MAX_VALUE itself is also a valid (huge) index: INDEX_OUT_OF_BOUNDS.
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/9223372036854775807")).error());
+        }
+    }
+
+    @Test
+    void atPointerDashIndexOutOfBounds() {
+        // '-' means "append position", which we don't support.
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20]");
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/-")).error());
+        }
+    }
+
+    @Test
+    void atPointerEmptyReturnsSelf() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":1}");
+            assertTrue(root.atPointer("").isObject());
+        }
+    }
+
+    @Test
+    void atPointerOnScalar() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("5");
+            assertEquals(5L, root.atPointer("").getInt64());
+            // A well-formed pointer on a primitive is NO_SUCH_FIELD (issue 2154)...
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/a")).error());
+            // ...but a malformed pointer is INVALID_JSON_POINTER.
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("a")).error());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPointer("/a~2")).error());
+        }
+    }
+
+    // ------------------------------------------------------------------ parse into document
+
+    @Test
+    void parseIntoTargetDocument() {
+        try (DomParser parser = new DomParser()) {
+            Document target = new Document();
+            try {
+                DomElement root = parser.parseIntoDocument(target, "{\"a\":1}");
+                assertEquals(1L, root.atKey("a").getInt64());
+            } finally {
+                target.close();
+            }
+        }
+    }
+
+    @Test
+    void capacityAndMaxCapacity() {
+        try (DomParser parser = new DomParser(4096)) {
+            assertEquals(4096, parser.maxCapacity());
+            parser.parse(DOC);
+            assertTrue(parser.capacity() >= DOC.length());
+            parser.close();
+        }
+    }
+
+    @Test
+    void parseFromByteArray() {
+        try (DomParser parser = new DomParser()) {
+            byte[] bytes = "{\"a\":7}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            DomElement root = parser.parse(bytes);
+            assertEquals(7L, root.atKey("a").getInt64());
+        }
+    }
+
+    @Test
+    void parseFromPaddedInput() {
+        try (DomParser parser = new DomParser()) {
+            try (org.simdjson.PaddedInput input = org.simdjson.PaddedInput.of("{\"a\":9}".getBytes())) {
+                DomElement root = parser.parse(input);
+                assertEquals(9L, root.atKey("a").getInt64());
+            }
+        }
+    }
+
+    @Test
+    void bigNumberSucceedsAsDouble() {
+        // A double without a fraction or exponent is treated as a double by the parser when
+        // it fits, but a huge exponent keeps it a double rather than failing.
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[1e308]");
+            assertTrue(root.at(0).isDouble());
+            assertEquals(1e308, root.at(0).getDouble());
+        }
+    }
+
+    @Test
+    void nestedObjectLookup() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":{\"b\":{\"c\":{\"d\":\"deep\"}}}}");
+            assertEquals("deep", root.atKey("a").atKey("b")
+                    .atKey("c").atKey("d").getString());
+        }
+    }
+
+    // ------------------------------------------------------------------ json path
+
+    @Test
+    void atPathNavigates() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":{\"b\":[{\"c\":7}]}}");
+            assertEquals(7L, root.atPath("$.a.b[0].c").getInt64());
+            // Bracket-quoted keys are NOT quote-stripped by at_path (its JSONPointer
+            // conversion copies bracket contents verbatim, like C++
+            // json_path_to_pointer_conversion), so ['a'] looks up a key literally
+            // spelled "'a'" and fails with NO_SUCH_FIELD.
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> root.atPath("['a']['b'][0]['c']")).error());
+            // Without '$' the path must still start with '.' or '['.
+            assertEquals(7L, root.atPath(".a.b[0].c").getInt64());
+            // A bare leading key (not prefixed by '.', '[' or '$') is malformed.
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPath("a.b[0].c")).error());
+        }
+    }
+
+    @Test
+    void atPathOnArrayIndex() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[[1,2],[3,4]]");
+            assertEquals(3L, root.atPath("$[1][0]").getInt64());
+            assertEquals(4L, root.atPath("[1][1]").getInt64());
+        }
+    }
+
+    @Test
+    void atPathMalformedReturnsError() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":1}");
+            // Not a valid JSONPath (no . or [ after the root).
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPath("a.b")).error());
+            // Unmatched bracket.
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> root.atPath("$[a")).error());
+        }
+    }
+
+    @Test
+    void atPathWithWildcardObjectValues() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":1,\"b\":2,\"c\":3}");
+            java.util.List<Long> got = new java.util.ArrayList<>();
+            for (DomElement e : root.atPathWithWildcard("$.*")) {
+                got.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(1L, 2L, 3L), got);
+
+            // Nested wildcard across object keys.
+            DomElement nested = parser.parse("{\"x\":{\"u\":1,\"v\":2},\"y\":{\"w\":3}}");
+            java.util.List<Long> got2 = new java.util.ArrayList<>();
+            for (DomElement e : nested.atPathWithWildcard("$.*.*")) {
+                got2.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(1L, 2L, 3L), got2);
+        }
+    }
+
+    @Test
+    void atPathWithWildcardArrayValues() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("[10,20,30]");
+            java.util.List<Long> got = new java.util.ArrayList<>();
+            for (DomElement e : root.atPathWithWildcard("$[*]")) {
+                got.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(10L, 20L, 30L), got);
+
+            // Field-name access through a wildcard.
+            DomElement nested = parser.parse("[{\"a\":1},{\"a\":2},{\"b\":3}]");
+            java.util.List<Long> got2 = new java.util.ArrayList<>();
+            for (DomElement e : nested.atPathWithWildcard("$[*].a")) {
+                got2.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(1L, 2L), got2);
+        }
+    }
+
+    @Test
+    void atPathWithWildcardBracketQuotedKey() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("{\"a\":{\"b\":1,\"c\":2}}");
+            // Bracket-quoted keys resolve through at_path_with_wildcard (where the quotes
+            // are stripped by get_next_key_and_json_path) when a wildcard segment follows,
+            // like the C++ json_path_tests ($["address"].*). A plain at_path does not strip
+            // quotes, so consecutive quoted keys without a wildcard would fail.
+            java.util.List<Long> got = new java.util.ArrayList<>();
+            for (DomElement e : root.atPathWithWildcard("$['a'].*")) {
+                got.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(1L, 2L), got);
+
+            java.util.List<Long> got2 = new java.util.ArrayList<>();
+            for (DomElement e : root.atPathWithWildcard("$[\"a\"][*]")) {
+                got2.add(e.getInt64());
+            }
+            assertEquals(java.util.List.of(1L, 2L), got2);
+        }
+    }
+
+    @Test
+    void atPathWithWildcardOnScalarReturnsEmpty() {
+        try (DomParser parser = new DomParser()) {
+            DomElement root = parser.parse("5");
+            assertEquals(0, root.atPathWithWildcard("$[*]").size());
+        }
+    }
+}

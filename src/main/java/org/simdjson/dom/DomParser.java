@@ -1,0 +1,351 @@
+package org.simdjson.dom;
+
+import org.simdjson.ErrorCode;
+import org.simdjson.PaddedInput;
+import org.simdjson.PaddedStringView;
+import org.simdjson.SimdjsonError;
+import org.simdjson.internal.PaddedBufferAllocator;
+import org.simdjson.internal.SimdjsonConstants;
+import org.simdjson.internal.TapeRef;
+import org.simdjson.vector.DomParserImpl;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+
+/**
+ * A persistent, reusable DOM parser.
+ *
+ * <p>1:1 port of the C++ {@code simdjson::dom::parser} ({@code dom/parser.h},
+ * {@code parser-inl.h}). A high-level parser that combines stage 1 (#5) and stage 2 (#7)
+ * into a single {@link #parse} entry point, returning a {@link DomElement}
+ * pointing at the root of the parsed document.
+ *
+ * <p>The parser holds the buffers necessary for parsing as well as one internal
+ * {@link Document}: each {@code parse} call overwrites the previous document, so the
+ * returned elements remain valid only until the next parse (or the parser is closed). Use
+ * {@link #parseIntoDocument(Document, byte[], int, boolean)} to parse into a caller-owned
+ * document that outlives the parser.
+ *
+ * <p>This class is not thread safe: one parser cannot produce two documents at the same time.
+ */
+public final class DomParser implements AutoCloseable {
+
+    /** The largest document this parser will automatically support. */
+    private long maxDocumentCapacity;
+
+    /** Whether to store big integers as strings instead of returning {@link ErrorCode#BIGINT_ERROR}. */
+    private boolean numberAsString;
+
+    /** The underlying backend parser, created lazily on first allocation. */
+    private DomParserImpl implementation;
+
+    /** The parser-owned document, overwritten on each parse. */
+    private final Document doc = new Document();
+
+    /** Owning arena for the loaded padded buffer used by {@code realloc_if_needed} parsing. */
+    private Arena arena;
+
+    /** The loaded (copied) padded buffer, reused across parses that request padding. */
+    private MemorySegment loadedBytes;
+
+    /** Capacity of the {@code loadedBytes} buffer. */
+    private long loadedBytesCapacity;
+
+    /**
+     * Create a JSON parser.
+     *
+     * @param maxCapacity the maximum document length the parser can automatically handle,
+     *        up to {@link SimdjsonConstants#SIMDJSON_MAXSIZE_BYTES}; defaults to
+     *        {@link SimdjsonConstants#SIMDJSON_MAXSIZE_BYTES}
+     */
+    public DomParser(long maxCapacity) {
+        this.maxDocumentCapacity = maxCapacity;
+    }
+
+    /**
+     * Create a JSON parser with the default maximum capacity
+     * ({@link SimdjsonConstants#SIMDJSON_MAXSIZE_BYTES}).
+     */
+    public DomParser() {
+        this(SimdjsonConstants.SIMDJSON_MAXSIZE_BYTES);
+    }
+
+    /**
+     * The largest document this parser can support without reallocating.
+     *
+     * @return the current capacity in bytes
+     */
+    public long capacity() {
+        return implementation == null ? 0 : implementation.capacity();
+    }
+
+    /**
+     * The largest document this parser can automatically support (it reallocates as needed
+     * up to this amount).
+     *
+     * @return the maximum capacity in bytes
+     */
+    public long maxCapacity() {
+        return maxDocumentCapacity;
+    }
+
+    /**
+     * The maximum level of nested objects and arrays supported by this parser.
+     *
+     * @return the maximum depth
+     */
+    public long maxDepth() {
+        return implementation == null ? SimdjsonConstants.DEFAULT_MAX_DEPTH : implementation.maxDepth();
+    }
+
+    /**
+     * Set the maximum capacity this parser will automatically allocate up to. Values below
+     * {@link SimdjsonConstants#MINIMAL_DOCUMENT_CAPACITY} are raised to that constant.
+     *
+     * @param maxBytes the new maximum capacity in bytes
+     */
+    public void setMaxCapacity(long maxBytes) {
+        maxDocumentCapacity = Math.max(maxBytes, SimdjsonConstants.MINIMAL_DOCUMENT_CAPACITY);
+    }
+
+    /**
+     * Enable or disable storing big integers (exceeding the 64-bit range) as strings in the
+     * tape instead of returning {@link ErrorCode#BIGINT_ERROR}.
+     *
+     * @param enabled whether to store big integers as strings
+     */
+    public void numberAsString(boolean enabled) {
+        this.numberAsString = enabled;
+    }
+
+    /**
+     * Whether big integers are stored as strings in the tape.
+     *
+     * @return the {@code number_as_string} flag
+     */
+    public boolean numberAsString() {
+        return numberAsString;
+    }
+
+    /**
+     * Parse a JSON document from a {@code byte[]} and return its root element.
+     *
+     * <p>The buffer must be padded to at least
+     * {@link SimdjsonConstants#SIMDJSON_PADDING} bytes past the content; if it is not, the
+     * content is copied into a padded buffer before parsing.
+     *
+     * @param buf the UTF-8 JSON bytes
+     * @param len the length of the JSON content
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parse(byte[] buf, int len) {
+        Objects.requireNonNull(buf, "buf");
+        return parse(buf, 0, len, true);
+    }
+
+    /**
+     * Parse a JSON document from a {@code byte[]} and return its root element.
+     *
+     * @param buf the UTF-8 JSON bytes
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parse(byte[] buf) {
+        return parse(buf, buf.length);
+    }
+
+    /**
+     * Parse a JSON document from a {@link String}.
+     *
+     * @param json the JSON document
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parse(String json) {
+        Objects.requireNonNull(json, "json");
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        return parse(bytes, bytes.length);
+    }
+
+    /**
+     * Parse a JSON document from a portion of a {@code byte[]} and return its root element.
+     *
+     * @param buf the UTF-8 JSON bytes
+     * @param offset the start of the JSON content within {@code buf}
+     * @param len the length of the JSON content
+     * @param reallocIfNeeded whether to copy into a padded buffer when {@code buf} is not
+     *        already padded (if {@code false}, {@code buf} must have at least
+     *        {@link SimdjsonConstants#SIMDJSON_PADDING} spare bytes beyond {@code offset + len})
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parse(byte[] buf, int offset, int len, boolean reallocIfNeeded) {
+        Objects.requireNonNull(buf, "buf");
+        if (offset < 0 || len < 0 || offset > buf.length - len) {
+            throw new IndexOutOfBoundsException("range [" + offset + ", " + (offset + len)
+                    + ") out of bounds for byte[" + buf.length + "]");
+        }
+        MemorySegment segment = MemorySegment.ofArray(buf);
+        return parseSegment(segment, offset, len, reallocIfNeeded);
+    }
+
+    /**
+     * Parse a JSON document from a {@link PaddedInput} and return its root element.
+     *
+     * @param input the padded input
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parse(PaddedInput input) {
+        Objects.requireNonNull(input, "input");
+        PaddedStringView view = input.asView();
+        return parseSegmentIntoTarget(doc, view.data(), view.origin(), view.length(), false);
+    }
+
+    /**
+     * Parse into a caller-provided document and return its root element.
+     *
+     * <p>Port of {@code parser::parse_into_document}. After this call the parser is no
+     * longer needed; the parsed data lives in {@code target} and stays valid as long as
+     * {@code target} does.
+     *
+     * @param target the document to parse into
+     * @param buf the UTF-8 JSON bytes
+     * @param len the length of the JSON content
+     * @param reallocIfNeeded whether to copy into a padded buffer when needed
+     * @return the root {@link DomElement} of {@code target}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parseIntoDocument(Document target, byte[] buf, int len, boolean reallocIfNeeded) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(buf, "buf");
+        return parseSegmentIntoTarget(target, MemorySegment.ofArray(buf), 0, len, reallocIfNeeded);
+    }
+
+    /**
+     * Parse into a {@link Document} and return its root element.
+     *
+     * @param target the document to parse into
+     * @param json the JSON document
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parseIntoDocument(Document target, String json) {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        return parseIntoDocument(target, bytes, bytes.length, true);
+    }
+
+    private DomElement parseSegment(MemorySegment segment, int offset, int len, boolean reallocIfNeeded) {
+        return parseSegmentIntoTarget(doc, segment, offset, len, reallocIfNeeded);
+    }
+
+    private DomElement parseSegmentIntoTarget(Document target, MemorySegment segment,
+                                              int offset, int len, boolean reallocIfNeeded) {
+        ErrorCode err = ensureCapacity(target, len);
+        if (err != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(err);
+        }
+        if (reallocIfNeeded) {
+            // Make sure we have enough capacity to copy len bytes.
+            if (loadedBytes == null || loadedBytesCapacity < len) {
+                ensureArena();
+                MemorySegment buffer = PaddedBufferAllocator.allocatePaddedBuffer(arena, len);
+                if (buffer == null || buffer == MemorySegment.NULL) {
+                    throw new SimdjsonError(ErrorCode.MEMALLOC);
+                }
+                loadedBytes = buffer;
+                loadedBytesCapacity = len;
+            }
+            MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, offset, loadedBytes, ValueLayout.JAVA_BYTE, 0, len);
+            segment = loadedBytes;
+            offset = 0;
+        }
+
+        MemorySegment utf8Check = segment.asSlice(offset, len);
+        if (hasUtf8Bom(utf8Check)) {
+            offset += 3;
+            len -= 3;
+        }
+
+        implementation.setNumberAsString(numberAsString);
+        err = implementation.parse(segment.asSlice(offset), len, target);
+        if (err != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(err);
+        }
+        return rootElement(target);
+    }
+
+    /**
+     * The root element of {@code target}: tape index 1 (the document root slot, after the
+     * tape-0 sentinel), port of {@code document::root()}.
+     */
+    private static DomElement rootElement(Document target) {
+        return new DomElement(new TapeRef(target, 1));
+    }
+
+    private boolean hasUtf8Bom(MemorySegment s) {
+        return s.byteSize() >= 3
+                && s.get(ValueLayout.JAVA_BYTE, 0) == (byte) 0xEF
+                && s.get(ValueLayout.JAVA_BYTE, 1) == (byte) 0xBB
+                && s.get(ValueLayout.JAVA_BYTE, 2) == (byte) 0xBF;
+    }
+
+    private ErrorCode ensureCapacity(Document target, long desiredCapacity) {
+        long desired = Math.max(desiredCapacity, SimdjsonConstants.MINIMAL_DOCUMENT_CAPACITY);
+        // Ensure the parser and the target document are both big enough.
+        if (capacity() < desired || target.capacity() < desired) {
+            if (desired > maxCapacity()) {
+                return ErrorCode.CAPACITY;
+            }
+            ErrorCode err1 = target.capacity() < desired ? target.allocate(desired) : ErrorCode.SUCCESS;
+            ErrorCode err2 = capacity() < desired ? allocate(desired, maxDepth()) : ErrorCode.SUCCESS;
+            if (err1 != ErrorCode.SUCCESS) {
+                return err1;
+            }
+            if (err2 != ErrorCode.SUCCESS) {
+                return err2;
+            }
+        }
+        return ErrorCode.SUCCESS;
+    }
+
+    /**
+     * Allocate the parser buffers for at least {@code capacity} bytes and {@code maxDepth}
+     * depth. Returns {@link ErrorCode#SUCCESS} on success.
+     */
+    public ErrorCode allocate(long capacity, long maxDepth) {
+        if (implementation == null) {
+            implementation = new DomParserImpl();
+        }
+        return implementation.allocate(capacity, maxDepth);
+    }
+
+    private Arena ensureArena() {
+        if (arena == null) {
+            arena = Arena.ofConfined();
+        }
+        return arena;
+    }
+
+    /**
+     * Release all resources held by this parser.
+     */
+    @Override
+    public void close() {
+        if (implementation != null) {
+            implementation.close();
+            implementation = null;
+        }
+        if (arena != null) {
+            arena.close();
+            arena = null;
+        }
+        loadedBytes = null;
+        loadedBytesCapacity = 0;
+        doc.close();
+    }
+}

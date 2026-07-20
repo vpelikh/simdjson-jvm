@@ -1,0 +1,136 @@
+package org.simdjson.internal;
+
+/**
+ * Internal helpers for JSONPath navigation, mirroring the C++ helpers in the shared
+ * {@code jsonpathutil.h} (a top-level header included by both the DOM and on-demand layers).
+ *
+ * <p>{@link #toPointer} is a 1:1 port of {@code internal::json_path_to_pointer_conversion};
+ * {@link #getNextKeyAndJsonPath} ports {@code internal::get_next_key_and_json_path}.
+ */
+public final class JsonPathUtil {
+
+    private JsonPathUtil() {
+        // no instantiation
+    }
+
+    /**
+     * Port of {@code internal::json_path_to_pointer_conversion}. Converts a JSONPath
+     * expression (optionally starting with {@code $}) into the equivalent RFC 6901 JSON
+     * pointer. {@code ~}, {@code /} and {@code .}/{@code []} separators are escaped per RFC
+     * 6901.
+     *
+     * @param jsonPath the JSONPath expression
+     * @return the equivalent JSON pointer, or {@code null} if the path is not a valid
+     *         JSONPath (mirrors the C++ {@code "-1"} sentinel)
+     */
+    public static String toPointer(String jsonPath) {
+        int i = 0;
+        if (!jsonPath.isEmpty() && jsonPath.charAt(0) == '$') {
+            i = 1;
+        }
+        if (i >= jsonPath.length() || (jsonPath.charAt(i) != '.' && jsonPath.charAt(i) != '[')) {
+            return null; // sentinel "-1"
+        }
+        StringBuilder result = new StringBuilder(jsonPath.length() * 2);
+        while (i < jsonPath.length()) {
+            char c = jsonPath.charAt(i);
+            if (c == '.') {
+                result.append('/');
+            } else if (c == '[') {
+                i++; // move past the '['
+                int keyStart = i;
+                while (i < jsonPath.length() && jsonPath.charAt(i) != ']') {
+                    i++;
+                }
+                if (i == jsonPath.length() || jsonPath.charAt(i) != ']') {
+                    return null; // unmatched '['
+                }
+                // Copy the bracketed content verbatim (only escaping ~ and /), exactly as
+                // C++ json_path_to_pointer_conversion does. Quotes are *not* stripped here:
+                // bracket-quoted keys such as ['key'] only resolve via at_path_with_wildcard
+                // (get_next_key_and_json_path), not via at_path.
+                result.append('/');
+                for (int k = keyStart; k < i; k++) {
+                    char inner = jsonPath.charAt(k);
+                    if (inner == '~') {
+                        result.append("~0");
+                    } else if (inner == '/') {
+                        result.append("~1");
+                    } else {
+                        result.append(inner);
+                    }
+                }
+            } else {
+                if (c == '~') {
+                    result.append("~0");
+                } else if (c == '/') {
+                    result.append("~1");
+                } else {
+                    result.append(c);
+                }
+            }
+            i++;
+        }
+        return result.toString();
+    }
+
+    /**
+     * The next key and the remaining JSONPath after it (including its leading separator),
+     * mirroring {@code internal::get_next_key_and_json_path}.
+     *
+     * @param key the next key segment ({@code "*"} for a {@code [*]} wildcard, possibly empty
+     *        when the path is malformed)
+     * @param rest the remaining path from after the key
+     */
+    public record PathStep(String key, String rest) {
+    }
+
+    /**
+     * Port of {@code internal::get_next_key_and_json_path}. Parses the leading key segment
+     * of a JSONPath.
+     *
+     * @param jsonPath the JSONPath (may start with {@code $})
+     * @return the key and the remaining path; an empty {@code key} with a non-empty path
+     *         indicates a malformed expression
+     */
+    public static PathStep getNextKeyAndJsonPath(String jsonPath) {
+        if (jsonPath.isEmpty()) {
+            return new PathStep("", jsonPath);
+        }
+        int i = 0;
+        if (jsonPath.charAt(0) == '$') {
+            i = 1;
+        }
+
+        if (i < jsonPath.length() && jsonPath.charAt(i) == '.') {
+            i += 1;
+            int keyStart = i;
+            while (i < jsonPath.length() && jsonPath.charAt(i) != '[' && jsonPath.charAt(i) != '.') {
+                i++;
+            }
+            return new PathStep(jsonPath.substring(keyStart, i), jsonPath.substring(i));
+        } else if (i + 1 < jsonPath.length() && jsonPath.charAt(i) == '['
+                && (jsonPath.charAt(i + 1) == '\'' || jsonPath.charAt(i + 1) == '"')) {
+            // Bracket-quoted key: ['key'] or ["key"].
+            char quote = jsonPath.charAt(i + 1);
+            i += 2;
+            int keyStart = i;
+            while (i < jsonPath.length() && jsonPath.charAt(i) != quote) {
+                i++;
+            }
+            if (i >= jsonPath.length()          // missing closing quote
+                    || i + 1 >= jsonPath.length() // missing ]
+                    || jsonPath.charAt(i + 1) != ']') {
+                // Return the original path so callers treat this as a parse failure.
+                return new PathStep("", jsonPath);
+            }
+            String key = jsonPath.substring(keyStart, i);
+            i += 2; // past quote and ]
+            return new PathStep(key, jsonPath.substring(i));
+        } else if (i + 2 < jsonPath.length() && jsonPath.charAt(i) == '['
+                && jsonPath.charAt(i + 1) == '*' && jsonPath.charAt(i + 2) == ']') {
+            return new PathStep("*", jsonPath.substring(i + 3));
+        }
+        return new PathStep("", jsonPath.substring(i));
+    }
+}
