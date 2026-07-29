@@ -1,5 +1,7 @@
 package org.simdjson.annotation;
 
+import org.simdjson.ondemand.StdDeserializer;
+
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -7,7 +9,7 @@ import java.lang.annotation.Target;
 
 /**
  * Overrides the JSON key used when deserializing a record component or POJO property with the
- * reflection-based {@link org.simdjson.ondemand.StdDeserializer#forClass(Class)}.
+ * reflection-based {@link StdDeserializer#forClass(Class)}.
  *
  * <p>By default the JSON key equals the Java component/property name. Annotate a component to use
  * a different key, mirroring the C++ {@code get_json_key_name} customization for reflected

@@ -6,6 +6,7 @@ import org.simdjson.generic.stage2.TapeWriter;
 import org.simdjson.internal.JsonCharUtilsTables;
 import org.simdjson.internal.NumberParsingTables;
 import org.simdjson.internal.Value128;
+import org.simdjson.ondemand.NumberType;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -834,6 +835,52 @@ public final class NumberParsing {
             throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
         }
         return JsonCharUtilsTables.structural_or_whitespace[ubyte(buf, p)];
+    }
+
+    /**
+     * Determine the number type as quickly as possible without fully parsing
+     * ({@code get_number_type}).
+     */
+    public static NumberType getNumberType(MemorySegment buf, long off) {
+        boolean negative = ubyte(buf, off) == '-';
+        off += negative ? 1 : 0;
+        long p = off;
+        while ((ubyte(buf, p) - '0' & 0xff) <= 9) {
+            p++;
+        }
+        long digitCount = p - off;
+        if (p == off) {
+            throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
+        }
+        if (JsonCharUtilsTables.structural_or_whitespace[ubyte(buf, p)]) {
+            String smallerBigInteger = "9223372036854775808";
+            if (digitCount > 20) {
+                return NumberType.BIG_INTEGER;
+            }
+            if (negative) {
+                if (digitCount > 19) {
+                    return NumberType.BIG_INTEGER;
+                }
+                if (digitCount == 19) {
+                    long c = compareDigits(buf, off, smallerBigInteger, 19);
+                    if (c > 0) {
+                        return NumberType.BIG_INTEGER;
+                    }
+                }
+                return NumberType.SIGNED_INTEGER;
+            }
+            String twoToSixtyFour = "18446744073709551616";
+            if (digitCount > 20
+                    || (digitCount == 20 && compareDigits(buf, off, twoToSixtyFour, 20) >= 0)) {
+                return NumberType.BIG_INTEGER;
+            }
+            if (digitCount == 20
+                    || (digitCount >= 19 && compareDigits(buf, off, smallerBigInteger, 19) >= 0)) {
+                return NumberType.UNSIGNED_INTEGER;
+            }
+            return NumberType.SIGNED_INTEGER;
+        }
+        return NumberType.FLOATING_POINT_NUMBER;
     }
 
     /** Compare {@code n} digits starting at byte {@code off} of {@code buf} with a digit string. */

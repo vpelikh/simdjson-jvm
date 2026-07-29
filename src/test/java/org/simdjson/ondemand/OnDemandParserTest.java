@@ -1,0 +1,530 @@
+package org.simdjson.ondemand;
+
+import org.junit.jupiter.api.Test;
+import org.simdjson.ErrorCode;
+import org.simdjson.SimdjsonError;
+import org.simdjson.dom.ElementType;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Exercises the on-demand API (issue #10): {@link OnDemandParser}, {@link OnDemandDocument},
+ * {@link OnDemandValue}, {@link OnDemandArray}, {@link OnDemandObject}, {@link OnDemandField}
+ * and {@link OnDemandNumber} end to end through the real two-stage parser.
+ */
+class OnDemandParserTest {
+
+    private static final String DOC =
+            "{\"a\":[1,2,{\"b\":true}],\"c\":\"hello\",\"d\":3.5,\"e\":null,\"f\":-42,\"g\":false}";
+
+    // ------------------------------------------------------------------ basics
+
+    @Test
+    void parsesObjectRoot() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate(DOC);
+            assertEquals(JsonType.OBJECT, doc.type());
+            doc.getObject();
+        }
+    }
+
+    @Test
+    void parsesArrayRoot() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("[1,2,3]");
+            assertEquals(JsonType.ARRAY, doc.type());
+            doc.getArray();
+        }
+    }
+
+    @Test
+    void unclosedRootContainerReportsIncomplete() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // An unclosed root array: document::get_array() must cleanly report
+            // INCOMPLETE_ARRAY_OR_OBJECT (via start_root_array/check_root_array),
+            // not succeed silently.
+            OnDemandDocument arr = parser.iterate("[1,2");
+            assertEquals(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT,
+                    assertThrows(SimdjsonError.class, arr::getArray).error());
+
+            OnDemandDocument obj = parser.iterate("{\"a\":1");
+            assertEquals(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT,
+                    assertThrows(SimdjsonError.class, obj::getObject).error());
+        }
+    }
+
+    @Test
+    void invalidJsonReportsError() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // On-demand is lazy: iterate() runs only stage 1, so clearly-invalid JSON that
+            // stage 1 still can tokenize may pass iterate and fail on access instead.
+            OnDemandDocument doc;
+            try {
+                doc = parser.iterate("{not json}");
+            } catch (SimdjsonError e) {
+                // stage 1 may reject it outright
+                return;
+            }
+            // Otherwise the error surfaces when consuming the object: either iterate() threw
+            // for a badly malformed input, or iteration raised while enumerating fields.
+            boolean errored = false;
+            try {
+                for (OnDemandField f : doc.getObject()) {
+                    f.unescapedKey();
+                }
+            } catch (RuntimeException ex) {
+                errored = true;
+            }
+            assertTrue(errored,
+                    "malformed JSON was consumed cleanly (no error surfaced) while iterating object");
+        }
+    }
+
+    @Test
+    void malformedObjectIterationDoesNotLeakSimdjsonError() {
+        // A malformed (structural) object that stage 1 may still tokenize. If it is accepted,
+        // iteration must surface the corruption gracefully (terminate or throw
+        // NoSuchElementException), never leak a raw SimdjsonError from hasNext()/next().
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc;
+            try {
+                doc = parser.iterate("{\"a\":1 \"b\":2}");
+            } catch (SimdjsonError e) {
+                return; // stage 1 rejected it outright; nothing to iterate
+            }
+            OnDemandObject obj = doc.getObject();
+            try {
+                for (OnDemandField f : obj) {
+                    f.unescapedKey();
+                }
+            } catch (SimdjsonError ex) {
+                throw new AssertionError("iterator leaked SimdjsonError: " + ex.error(), ex);
+            } catch (NoSuchElementException expected) {
+                // Graceful termination is acceptable.
+            }
+        }
+    }
+
+    @Test
+    void malformedArrayIterationDoesNotLeakSimdjsonError() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc;
+            try {
+                doc = parser.iterate("[1 2 3]");
+            } catch (SimdjsonError e) {
+                return; // stage 1 rejected it outright; nothing to iterate
+            }
+            OnDemandArray arr = doc.getArray();
+            try {
+                for (OnDemandValue ignored : arr) {
+                    // no-op
+                }
+            } catch (SimdjsonError ex) {
+                throw new AssertionError("iterator leaked SimdjsonError: " + ex.error(), ex);
+            } catch (NoSuchElementException expected) {
+                // Graceful termination is acceptable.
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ scalars
+
+    @Test
+    void documentScalarValues() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(42L, parser.iterate("42").getInt64());
+            assertEquals(-42L, parser.iterate("-42").getInt64());
+            assertEquals(3.5, parser.iterate("3.5").getDouble(), 1e-12);
+            assertEquals("hi", parser.iterate("\"hi\"").getString());
+            assertEquals(true, parser.iterate("true").getBool());
+            assertEquals(false, parser.iterate("false").getBool());
+            assertTrue(parser.iterate("null").isNull());
+        }
+    }
+
+    @Test
+    void valueScalars() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate(DOC);
+            OnDemandValue a = doc.atKey("a");
+            OnDemandValue c = doc.atKey("c");
+            OnDemandValue d = doc.atKey("d");
+            OnDemandValue f = doc.atKey("f");
+            OnDemandValue g = doc.atKey("g");
+
+            assertEquals("hello", c.getString());
+            assertTrue(c.isString());
+            assertEquals(3.5, d.getDouble(), 1e-12);
+            assertEquals(-42L, f.getInt64());
+            assertEquals(false, g.getBool());
+            assertFalse(a.isScalar()); // a is an array
+            assertTrue(c.isScalar());
+        }
+    }
+
+    @Test
+    void nullValue() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate(DOC);
+            OnDemandValue e = doc.atKey("e");
+            assertTrue(e.isNull());
+            assertTrue(e.isScalar());
+        }
+    }
+
+    @Test
+    void incorrectTypeErrors() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate(DOC);
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, () -> doc.atKey("c").getInt64()).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, () -> doc.atKey("d").getInt64()).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, () -> doc.atKey("c").getArray()).error());
+        }
+    }
+
+    @Test
+    void absentKeyIsNoSuchField() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"x\":1}");
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc.atKey("zzz")).error());
+        }
+    }
+
+    // ------------------------------------------------------------------ arrays
+
+    @Test
+    void arrayIteration() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":[10,20,30]}");
+            List<Long> got = new ArrayList<>();
+            for (OnDemandValue v : doc.atKey("a").getArray()) {
+                got.add(v.getInt64());
+            }
+            assertEquals(List.of(10L, 20L, 30L), got);
+        }
+    }
+
+    @Test
+    void arrayCountElements() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":[1,2,3,4]}");
+            assertEquals(4L, doc.atKey("a").getArray().countElements());
+        }
+    }
+
+    @Test
+    void arrayAt() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            List<Long> got = new ArrayList<>();
+            for (OnDemandValue v : parser.iterate("[10,20,30]").getArray()) {
+                got.add(v.getInt64());
+            }
+            assertEquals(List.of(10L, 20L, 30L), got);
+
+            // Index lookup with a fresh array (on-demand arrays are consumed once).
+            OnDemandDocument doc = parser.iterate("{\"a\":[7,8,9]}");
+            assertEquals(7L, doc.atKey("a").getArray().at(0).getInt64());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> parser.iterate("[1]").getArray().at(5)).error());
+        }
+    }
+
+    @Test
+    void emptyArray() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":[]}");
+            OnDemandArray a = doc.atKey("a").getArray();
+            assertTrue(a.isEmpty());
+            assertEquals(0L, a.countElements());
+        }
+    }
+
+    // ------------------------------------------------------------------ objects
+
+    @Test
+    void objectIterationAndKeys() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"x\":1,\"y\":2,\"z\":3}");
+            List<String> keys = new ArrayList<>();
+            for (OnDemandField f : doc.getObject()) {
+                keys.add(f.unescapedKey());
+            }
+            assertEquals(List.of("x", "y", "z"), keys);
+        }
+    }
+
+    @Test
+    void objectCountFields() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"x\":1,\"y\":2}");
+            assertEquals(2L, doc.getObject().countFields());
+        }
+    }
+
+    @Test
+    void objectEmpty() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{}");
+            OnDemandObject o = doc.getObject();
+            assertTrue(o.isEmpty());
+            assertEquals(0L, o.countFields());
+        }
+    }
+
+    // ------------------------------------------------------------------ numbers
+
+    @Test
+    void numberTypes() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("[5,5.0,18446744073709551615]");
+            OnDemandArray arr = doc.getArray();
+            List<OnDemandValue> vals = new ArrayList<>();
+            for (OnDemandValue v : arr) {
+                vals.add(v);
+            }
+            assertEquals(NumberType.SIGNED_INTEGER, vals.get(0).getNumber().getNumberType());
+            assertEquals(NumberType.FLOATING_POINT_NUMBER, vals.get(1).getNumber().getNumberType());
+            assertEquals(NumberType.UNSIGNED_INTEGER, vals.get(2).getNumber().getNumberType());
+        }
+    }
+
+    @Test
+    void numberValues() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("[-42,3.5]");
+            List<OnDemandValue> vals = new ArrayList<>();
+            for (OnDemandValue v : doc.getArray()) {
+                vals.add(v);
+            }
+            OnDemandNumber n1 = vals.get(0).getNumber();
+            assertTrue(n1.isInt64());
+            assertEquals(-42L, n1.getInt64());
+            OnDemandNumber n2 = vals.get(1).getNumber();
+            assertTrue(n2.isDouble());
+            assertEquals(3.5, n2.getDouble(), 1e-12);
+        }
+    }
+
+    // ------------------------------------------------------------------ raw json / misc
+
+    @Test
+    void rawJsonTokenIncludesWhitespace() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\": 1 }");
+            String raw = doc.atKey("a").rawJsonToken();
+            assertTrue(raw.startsWith("1"), () -> "raw=" + raw);
+        }
+    }
+
+    @Test
+    void rawJsonReturnsWholeDocument() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals("{\"a\":1,\"b\":[2,3]}", parser.iterate("{\"a\":1,\"b\":[2,3]}").rawJson());
+            assertEquals("42", parser.iterate("42").rawJson());
+            assertEquals("\"hi\"", parser.iterate("\"hi\"").rawJson());
+            assertEquals("[1,2,3]", parser.iterate("[1,2,3]").rawJson());
+        }
+    }
+
+    @Test
+    void documentRewind() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":1,\"b\":2}");
+            assertEquals(1L, doc.atKey("a").getInt64());
+            doc.rewind();
+            assertEquals(2L, doc.atKey("b").getInt64());
+        }
+    }
+
+    // ------------------------------------------------------------------ number-in-string & root accessors
+
+    @Test
+    void numberInString() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // Whole-document string containing a number.
+            assertEquals(1234L, parser.iterate("\"1234\"").getInt64InString());
+            assertEquals(-42L, parser.iterate("\"-42\"").getInt64InString());
+            assertEquals(3.5, parser.iterate("\"3.5\"").getDoubleInString(), 1e-12);
+            assertEquals(-1L, parser.iterate("\"18446744073709551615\"").getUint64InString());
+
+            // Value-level access on a string-typed number.
+            OnDemandDocument doc = parser.iterate("{\"s\":\"7\",\"d\":\"2.5\"}");
+            assertEquals(7L, doc.atKey("s").getInt64InString());
+            assertEquals(2.5, doc.atKey("d").getDoubleInString(), 1e-12);
+        }
+    }
+
+    @Test
+    void rootScalarAccessors() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(42L, parser.iterate("42").getInt64());
+            assertEquals(3.5, parser.iterate("3.5").getDouble(), 1e-12);
+            assertEquals("hi", parser.iterate("\"hi\"").getString());
+            assertEquals(true, parser.iterate("true").getBool());
+            assertTrue(parser.iterate("null").isNull());
+            assertEquals(JsonType.STRING, parser.iterate("\"x\"").type());
+        }
+    }
+
+    // ------------------------------------------------------------------ json pointer / path
+
+    @Test
+    void atPointerNavigation() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":[{\"b\":{\"c\":7}}]}");
+            assertEquals(7L, doc.atPointer("/a/0/b/c").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/a/0/b/x")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/a/5")).error());
+        }
+    }
+
+    @Test
+    void atPointerEscapes() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a/b\":{\"c~d\":1}}");
+            assertEquals(1L, doc.atPointer("/a~1b/c~0d").getInt64());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/a~2")).error());
+        }
+    }
+
+    @Test
+    void atPointerOnScalar() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("5");
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/a")).error());
+        }
+    }
+
+    @Test
+    void atPathNavigates() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":{\"b\":[{\"c\":7}]}}");
+            assertEquals(7L, doc.atPath("$.a.b[0].c").getInt64());
+            assertEquals(7L, doc.atPath(".a.b[0].c").getInt64());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> doc.atPath("a.b[0].c")).error());
+        }
+    }
+
+    @Test
+    void atPointerOnObjectValue() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"o\":{\"x\":{\"y\":3}}}");
+            // Value-level navigation: an on-demand object value is consumed once, so use the
+            // document-level navigation (which rewinds) as the repeatable path.
+            assertEquals(3L, doc.atPointer("/o/x/y").getInt64());
+            assertEquals(3L, doc.atPath("$.o.x.y").getInt64());
+            assertEquals(3L, doc.atPath(".o.x.y").getInt64());
+
+            // A single object-value navigation also works.
+            OnDemandDocument doc2 = parser.iterate("{\"o\":{\"x\":{\"y\":3}}}");
+            OnDemandValue o = doc2.atKey("o");
+            assertEquals(3L, o.atPointer("/x/y").getInt64());
+        }
+    }
+
+    /**
+     * Cross-validates the on-demand and DOM APIs (issue #10 testing list): both produce the
+     * same values for the same JSON.
+     */
+    @Test
+    void crossValidatesWithDom() {
+        String json = "{\"name\":\"johndoe\",\"id\":1234,\"scores\":[1,2,3],\"ratio\":2.5,\"active\":true}";
+        try (OnDemandParser odParser = new OnDemandParser();
+             org.simdjson.dom.DomParser dom = new org.simdjson.dom.DomParser()) {
+
+            // Gather on-demand values.
+            java.util.Map<String, Object> od = new java.util.LinkedHashMap<>();
+            for (OnDemandField f : odParser.iterate(json).getObject()) {
+                OnDemandValue v = f.value();
+                String key = f.unescapedKey();
+                if (v.isString()) {
+                    od.put(key, v.getString());
+                } else if (v.type() == JsonType.ARRAY) {
+                    java.util.List<Long> elems = new java.util.ArrayList<>();
+                    for (OnDemandValue e : v.getArray()) {
+                        elems.add(e.getInt64());
+                    }
+                    od.put(key, elems);
+                } else if (v.type() == JsonType.NUMBER) {
+                    OnDemandNumber n = v.getNumber();
+                    // Branch separately to avoid Java promoting long -> double in a ternary.
+                    if (n.isDouble()) {
+                        od.put(key, n.getDouble());
+                    } else {
+                        od.put(key, n.getInt64());
+                    }
+                } else if (v.type() == JsonType.BOOLEAN) {
+                    od.put(key, v.getBool());
+                }
+            }
+
+            // Verify on-demand values.
+            assertEquals("johndoe", od.get("name"));
+            assertEquals(1234L, od.get("id"));
+            assertEquals(java.util.List.of(1L, 2L, 3L), od.get("scores"));
+            assertEquals(2.5, (Double) od.get("ratio"), 1e-12);
+            assertEquals(true, od.get("active"));
+
+            // Cross-check against DOM.
+            org.simdjson.dom.DomElement root = dom.parse(json);
+            assertEquals(ElementType.OBJECT, root.type());
+            assertEquals("johndoe", root.atKey("name").getString());
+            assertEquals(1234L, root.atKey("id").getInt64());
+            assertEquals(3, root.atKey("scores").getArray().size());
+            assertEquals(2.5, root.atKey("ratio").getDouble(), 1e-12);
+            assertEquals(true, root.atKey("active").getBool());
+        }
+    }
+
+    /**
+     * A root double whose token is near the maximum length (1074 significant fractional digits
+     * plus overflow margin) must not read past its scratch copy. The root accessors copy the token
+     * into a bounded buffer; number parsing reads ahead in 8-byte and 4-byte blocks, so the copy
+     * must carry padding. Tokens at or beyond the C++ bound (1083) report NUMBER_ERROR.
+     */
+    @Test
+    void longRootDoubleDoesNotReadOutOfBounds() {
+        for (int n : new int[] {1, 1073, 1080, 1081}) {
+            StringBuilder sb = new StringBuilder("0.");
+            for (int i = 0; i < n; i++) {
+                sb.append('7');
+            }
+            try (OnDemandParser parser = new OnDemandParser()) {
+                double d = parser.iterate(sb.toString()).getDouble();
+                assertTrue(Double.isFinite(d), "n=" + n);
+            }
+            // Same token nested in an object (the padded in-batch path).
+            try (OnDemandParser parser = new OnDemandParser()) {
+                double d = parser.iterate("{\"x\":" + sb + "}").atKey("x").getDouble();
+                assertTrue(Double.isFinite(d), "object n=" + n);
+            }
+        }
+        // At and beyond the C++ buffer limit, the parser reports an error rather than reading OOB.
+        for (int n : new int[] {1082, 1090}) {
+            StringBuilder sb = new StringBuilder("0.");
+            for (int i = 0; i < n; i++) {
+                sb.append('7');
+            }
+            try (OnDemandParser parser = new OnDemandParser()) {
+                assertEquals(ErrorCode.NUMBER_ERROR,
+                        assertThrows(SimdjsonError.class, () -> parser.iterate(sb.toString()).getDouble()).error());
+            }
+        }
+    }
+}

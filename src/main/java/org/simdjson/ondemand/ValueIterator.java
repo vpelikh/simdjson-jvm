@@ -1,0 +1,891 @@
+package org.simdjson.ondemand;
+
+import org.simdjson.ErrorCode;
+import org.simdjson.SimdjsonError;
+import org.simdjson.generic.NumberParsing;
+import org.simdjson.internal.JsonCharUtilsTables;
+import org.simdjson.internal.SimdjsonConstants;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/**
+ * A low-level value scanner.
+ *
+ * <p>1:1 port of the C++ {@code simdjson::ondemand::value_iterator}
+ * ({@code generic/ondemand/value_iterator.h}, {@code value_iterator-inl.h}). It detects a
+ * value's type, descends into or skips containers, and retrieves typed scalar values. This is
+ * the workhorse behind {@link OnDemandValue}; it holds the {@link JsonIterator}, its own
+ * depth, and the position where its value starts.
+ *
+ * <p><b>Internal:</b> this is not intended for external use.
+ */
+record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
+
+    private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
+
+    /** Little-endian {@code uint32} of {@code "true"}, matching AtomParsing. */
+    private static final int ATOM_TRUE = 0x65757274;
+    /** Little-endian {@code uint32} of {@code "alse"} (the tail of "false"). */
+    private static final int ATOM_ALSE = 0x65736c61;
+    /** Little-endian {@code uint32} of {@code "null"}. */
+    private static final int ATOM_NULL = 0x6c6c756e;
+
+    /**
+     * Create a value iterator.
+     *
+     * @param jsonIter the underlying document iterator
+     * @param depth the depth of this value
+     * @param startPosition the position at which this value starts
+     */
+    public ValueIterator {
+    }
+
+    int position() {
+        return jsonIter.position();
+    }
+
+    ErrorCode error() {
+        return jsonIter.error();
+    }
+
+    // ------------------------------------------------------------------
+    // Position / state helpers
+    // ------------------------------------------------------------------
+
+    boolean isAtStart() {
+        return position() == startPosition();
+    }
+
+    boolean isAtContainerStart() {
+        return position() == startPosition() + 1;
+    }
+
+    /** Whether the position is at the start (or one/two past it for an empty container). */
+    boolean isAtIteratorStart() {
+        int delta = position() - startPosition();
+        return delta == 1 || delta == 2;
+    }
+
+    /** Whether the iterator is still open at or below this value's depth. */
+    boolean isOpen() {
+        return jsonIter.depth() >= depth();
+    }
+
+    boolean atStart() {
+        return jsonIter.position() == startPosition();
+    }
+
+    boolean atEnd() {
+        return jsonIter.atEnd();
+    }
+
+    boolean atFirstField() {
+        return jsonIter.position() == startPosition() + 1;
+    }
+
+    /** Point the iterator back at this value's start. */
+    void moveAtStart() {
+        jsonIter.setDepth(depth);
+        jsonIter.token().setPosition(startPosition);
+    }
+
+    /** Point the iterator just past this value's start (at the container start). */
+    void moveAtContainerStart() {
+        jsonIter.setDepth(depth);
+        jsonIter.token().setPosition(startPosition + 1);
+    }
+
+    void abandon() {
+        jsonIter.abandon();
+    }
+
+    // ------------------------------------------------------------------
+    // Scalar access
+    // ------------------------------------------------------------------
+
+    private byte byteAt(long off) {
+        return jsonIter.buf().get(BYTE, off);
+    }
+
+    private int ubyte(long off) {
+        return jsonIter.buf().get(BYTE, off) & 0xff;
+    }
+
+    /** The byte offset of the token at a position relative to this iterator. */
+    long peekScalarBytes(String type, boolean atUnlessRoot) {
+        if (!isAtStart()) {
+            return jsonIter.peekAt(startPosition);
+        }
+        return jsonIter.peek(0);
+    }
+
+    /**
+     * Whether this value is the document root (depth 1 at the root token). At the root, scalar
+     * parsing must tolerate the buffer's zero padding after the content (the padded input is
+     * zero-filled, not space-filled), so the scalar getters space-pad before parsing — matching
+     * the root-aware accessors in {@code OnDemandDocument}.
+     */
+    private boolean isRootValue() {
+        return depth() == 1 && startPosition() == jsonIter.rootPosition();
+    }
+
+    /**
+     * Advance past a consumed scalar, ascending out of it.
+     */
+    void advanceScalar() {
+        if (!isAtStart()) {
+            return;
+        }
+        jsonIter.returnCurrentAndAdvance();
+        jsonIter.ascendTo(depth - 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Number access (delegates to the shared numberparsing helpers)
+    // ------------------------------------------------------------------
+
+    long getUint64() {
+        if (isRootValue()) {
+            return getRootUint64(false);
+        }
+        long result = NumberParsing.parseUnsigned(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    long getUint64InString() {
+        if (isRootValue()) {
+            return getRootUint64InString(false);
+        }
+        long result = NumberParsing.parseUnsignedInString(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    long getInt64() {
+        if (isRootValue()) {
+            return getRootInt64(false);
+        }
+        long result = NumberParsing.parseInteger(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    long getInt64InString() {
+        if (isRootValue()) {
+            return getRootInt64InString(false);
+        }
+        long result = NumberParsing.parseIntegerInString(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    double getDouble() {
+        if (isRootValue()) {
+            return getRootDouble(false);
+        }
+        double result = NumberParsing.parseDouble(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    double getDoubleInString() {
+        if (isRootValue()) {
+            return getRootDoubleInString(false);
+        }
+        double result = NumberParsing.parseDoubleInString(jsonIter.buf(), peekScalarStart());
+        advanceScalar();
+        return result;
+    }
+
+    boolean isNegative() {
+        return NumberParsing.isNegative(jsonIter.buf(), peekScalarStart());
+    }
+
+    boolean isInteger() {
+        return NumberParsing.isInteger(jsonIter.buf(), peekScalarStart());
+    }
+
+    NumberType getNumberType() {
+        return NumberParsing.getNumberType(jsonIter.buf(), peekScalarStart());
+    }
+
+    OnDemandNumber getNumber() {
+        // Single-pass port of C++ value_iterator::get_number(): numberparsing::parse_number
+        // fills the number (determining type and value together). C++ does not advance the
+        // scalar cursor here.
+        OnDemandNumber num = new OnDemandNumber();
+        ErrorCode error = NumberParsing.parseNumber(jsonIter.buf(), peekScalarStart(), num);
+        if (error != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(error);
+        }
+        return num;
+    }
+
+    // ------------------------------------------------------------------
+    // Boolean / null / string
+    // ------------------------------------------------------------------
+
+    private long peekScalarStart() {
+        if (!isAtStart()) {
+            return jsonIter.peekAt(startPosition);
+        }
+        return jsonIter.peek(0);
+    }
+
+    private boolean isStructuralOrWhitespace(long off) {
+        return JsonCharUtilsTables.structural_or_whitespace[ubyte(off)];
+    }
+
+    boolean getBool() {
+        if (isRootValue()) {
+            return getRootBool(false);
+        }
+        long off = peekScalarStart();
+        boolean notTrue = str4Ncmp(off, ATOM_TRUE) != 0;
+        boolean notFalse = str4Ncmp(off + 1, ATOM_ALSE) != 0 || (ubyte(off + 4) ^ 'e') != 0;
+        boolean error = (notTrue && notFalse) || !isStructuralOrWhitespace(off + (notTrue ? 5 : 4));
+        if (error) {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        advanceScalar();
+        return !notTrue;
+    }
+
+    boolean isNull() {
+        if (isRootValue()) {
+            return isRootNull(false);
+        }
+        long off = peekScalarStart();
+        boolean isNullString = str4Ncmp(off, ATOM_NULL) == 0 && isStructuralOrWhitespace(off + 4);
+        if (!isNullString && ubyte(off) == 'n') {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        if (isNullString) {
+            advanceScalar();
+        }
+        return isNullString;
+    }
+
+    RawJsonString getRawJsonString() {
+        long json = peekScalarStart();
+        if (ubyte(json) != '"') {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        advanceScalar();
+        return new RawJsonString(jsonIter.buf(), json + 1);
+    }
+
+    String getString(boolean allowReplacement) {
+        RawJsonString raw = getRawJsonString();
+        return unescape(raw, allowReplacement);
+    }
+
+    String getWobblyString() {
+        RawJsonString raw = getRawJsonString();
+        // Wobbly unescape: reuse parseWobblyString through the parser.
+        return unescapeWobbly(raw);
+    }
+
+    private String unescape(RawJsonString in, boolean allowReplacement) {
+        return jsonIter.parser().unescape(in, jsonIter, allowReplacement);
+    }
+
+    private String unescapeWobbly(RawJsonString in) {
+        // Use the same unescape with replacement; wobbly differs only in invalid-UTF-8
+        // tolerance. DomParserImpl's parseWobblyString is exposed on the implementation.
+        long dst = jsonIter.stringBufLoc();
+        int end = jsonIter.parser().implementation().parseWobblyString(in.buf(), in.offset(), jsonIter.parser().stringBuf(), dst);
+        if (end < 0) {
+            throw new SimdjsonError(ErrorCode.STRING_ERROR);
+        }
+        jsonIter.setStringBufLoc(end);
+        byte[] bytes = new byte[end - (int) dst];
+        MemorySegment.copy(jsonIter.parser().stringBuf(), ValueLayout.JAVA_BYTE, dst, bytes, 0, bytes.length);
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    // ------------------------------------------------------------------
+    // Containers
+    // ------------------------------------------------------------------
+
+    /** Return 0 if the 4 bytes at {@code off} equal the little-endian {@code atom}, else nonzero. */
+    private int str4Ncmp(long off, int atom) {
+        // One unaligned native-endian 4-byte load (port of C++ memcpy), matching AtomParsing.
+        // The unaligned layout permits non-4-aligned offsets and the native byte order matches
+        // the little-endian atom constants on host, exactly as C++ memcpy does.
+        return jsonIter.buf().get(ValueLayout.JAVA_INT_UNALIGNED, off) ^ atom;
+    }
+
+    ErrorCode startContainer(char startChar) {
+        long json;
+        if (!isAtStart()) {
+            json = jsonIter.peekAt(startPosition);
+            if (ubyte(json) != startChar) {
+                return ErrorCode.INCORRECT_TYPE;
+            }
+        } else {
+            json = jsonIter.peek(0);
+            if (ubyte(json) != startChar) {
+                return ErrorCode.INCORRECT_TYPE;
+            }
+            jsonIter.returnCurrentAndAdvance();
+        }
+        return ErrorCode.SUCCESS;
+    }
+
+    /** Start an object, returning whether it is non-empty. */
+    boolean startObject() {
+        ErrorCode e = startContainer('{');
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startedObject();
+    }
+
+    /** Start a root object (checks the document ends with {@code }}). */
+    boolean startRootObject() {
+        ErrorCode e = checkRootObject();
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startObject();
+    }
+
+    ErrorCode checkRootObject() {
+        if (!jsonIter.streaming()) {
+            if (ubyte(jsonIter.peekLast()) != '}') {
+                jsonIter.abandon();
+                return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
+            }
+            if (ubyte(jsonIter.peekAt(jsonIter.endPosition())) == '}'
+                    && !jsonIter.balanced()) {
+                jsonIter.abandon();
+                return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
+            }
+        }
+        return ErrorCode.SUCCESS;
+    }
+
+    boolean startedObject() {
+        if (!isAtContainerStart()) {
+            throw new SimdjsonError(ErrorCode.OUT_OF_ORDER_ITERATION);
+        }
+        if (ubyte(jsonIter.peek(0)) == '}') {
+            jsonIter.returnCurrentAndAdvance();
+            ErrorCode e = endContainer();
+            if (e != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(e);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    /** Start an array, returning whether it is non-empty. */
+    boolean startArray() {
+        ErrorCode e = startContainer('[');
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startedArray();
+    }
+
+    /** Start a root array (checks the document ends with {@code ]}). */
+    boolean startRootArray() {
+        ErrorCode e = checkRootArray();
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startArray();
+    }
+
+    ErrorCode checkRootArray() {
+        if (!jsonIter.streaming()) {
+            if (ubyte(jsonIter.peekLast()) != ']') {
+                jsonIter.abandon();
+                return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
+            }
+            if (ubyte(jsonIter.peekAt(jsonIter.endPosition())) == ']'
+                    && !jsonIter.balanced()) {
+                jsonIter.abandon();
+                return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
+            }
+        }
+        return ErrorCode.SUCCESS;
+    }
+
+    boolean startedArray() {
+        if (!isAtContainerStart()) {
+            throw new SimdjsonError(ErrorCode.OUT_OF_ORDER_ITERATION);
+        }
+        if (ubyte(jsonIter.peek(0)) == ']') {
+            jsonIter.returnCurrentAndAdvance();
+            ErrorCode e = endContainer();
+            if (e != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(e);
+            }
+            return false;
+        }
+        jsonIter.descendTo(depth + 1);
+        return true;
+    }
+
+    ErrorCode endContainer() {
+        if (depth() > 1 && jsonIter.atEnd()) {
+            return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
+        }
+        jsonIter.ascendTo(depth - 1);
+        return ErrorCode.SUCCESS;
+    }
+
+    /** Whether there is another element after the current array value. */
+    boolean hasNextElement() {
+        switch (ubyte(jsonIter.returnCurrentAndAdvance())) {
+            case ']':
+                ErrorCode e = endContainer();
+                if (e != ErrorCode.SUCCESS) {
+                    throw new SimdjsonError(e);
+                }
+                return false;
+            case ',':
+                jsonIter.descendTo(depth + 1);
+                return true;
+            default:
+                throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+        }
+    }
+
+    /** Whether there is another field after the current object value. */
+    boolean hasNextField() {
+        switch (ubyte(jsonIter.returnCurrentAndAdvance())) {
+            case '}':
+                ErrorCode e = endContainer();
+                if (e != ErrorCode.SUCCESS) {
+                    throw new SimdjsonError(e);
+                }
+                return false;
+            case ',':
+                return true;
+            default:
+                throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+        }
+    }
+
+    /** Read the object key at the current position, advancing past it (and checking it is a string). */
+    RawJsonString fieldKey() {
+        long key = jsonIter.returnCurrentAndAdvance();
+        if (ubyte(key) != '"') {
+            throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+        }
+        return new RawJsonString(jsonIter.buf(), key + 1);
+    }
+
+    /** Expect a colon next, advancing past it and descending into the value. */
+    ErrorCode fieldValue() {
+        if (ubyte(jsonIter.returnCurrentAndAdvance()) != ':') {
+            return ErrorCode.TAPE_ERROR;
+        }
+        jsonIter.descendTo(depth + 1);
+        return ErrorCode.SUCCESS;
+    }
+
+    /** A child iterator at the next depth. */
+    ValueIterator child() {
+        return new ValueIterator(jsonIter, depth + 1, jsonIter.position());
+    }
+
+    ErrorCode skipChild() {
+        return jsonIter.skipChild(depth());
+    }
+
+    /** The JSON type of this value, without consuming it. */
+    JsonType type() {
+        long off = peekScalarStart();
+        switch (ubyte(off)) {
+            case '{':
+                return JsonType.OBJECT;
+            case '[':
+                return JsonType.ARRAY;
+            case '"':
+                return JsonType.STRING;
+            case 'n':
+                return JsonType.NULL;
+            case 't':
+            case 'f':
+                return JsonType.BOOLEAN;
+            case '-':
+            case '0': case '1': case '2': case '3': case '4':
+            case '5': case '6': case '7': case '8': case '9':
+                return JsonType.NUMBER;
+            default:
+                return JsonType.UNKNOWN;
+        }
+    }
+
+    ErrorCode incorrectType() {
+        return ErrorCode.INCORRECT_TYPE;
+    }
+
+    // ------------------------------------------------------------------
+    // Root-aware accessors (used by OnDemandDocument)
+    // ------------------------------------------------------------------
+
+    /** The byte offset of the value's first token. */
+    long peekStart() {
+        return jsonIter.peekAt(startPosition);
+    }
+
+    /** The maximum length of the root token at this value's start. */
+    long peekRootLength() {
+        return jsonIter.peekRootLength(startPosition);
+    }
+
+    /** The maximum length of this value's start token. */
+    long peekStartLength() {
+        return jsonIter.peekLength(startPosition);
+    }
+
+    /**
+     * Copy up to {@code n} bytes of the value starting at {@code start}, padding with spaces.
+     *
+     * <p>The C++ callers declare the buffer as {@code uint8_t tmpbuf[N+1]} where the extra byte
+     * carries the NUL terminator; number parsing additionally reads ahead in 8-byte blocks
+     * ({@code is_made_of_eight_digits_fast}) and 4-byte blocks, so the returned array must have
+     * room past the {@code n} meaningful bytes. Allocating {@code n + SIMDJSON_PADDING} keeps
+     * those look-aheads in bounds, and the extra bytes are spaces (neither digit nor structural),
+     * so parsing observes the same terminator the C++ buffer provides.
+     */
+    byte[] copyToBuffer(long start, long maxLen, int n) {
+        if (n < maxLen || n == 0) {
+            return null;
+        }
+        byte[] tmp = new byte[n + SimdjsonConstants.SIMDJSON_PADDING];
+        MemorySegment src = jsonIter.buf();
+        java.util.Arrays.fill(tmp, (byte) ' ');
+        MemorySegment.copy(src, BYTE, start, tmp, 0, (int) maxLen);
+        return tmp;
+    }
+
+    long getRootUint64(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1);
+        checkRootBuffer(tmp);
+        long result = NumberParsing.parseUnsigned(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    long getRootInt64(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1);
+        checkRootBuffer(tmp);
+        long result = NumberParsing.parseInteger(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    double getRootDouble(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1);
+        checkRootBuffer(tmp);
+        double result = NumberParsing.parseDouble(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    double getRootDoubleInString(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1 + 1);
+        checkRootBuffer(tmp);
+        double result = NumberParsing.parseDoubleInString(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    long getRootUint64InString(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1 + 1);
+        checkRootBuffer(tmp);
+        long result = NumberParsing.parseUnsignedInString(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    long getRootInt64InString(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1 + 1);
+        checkRootBuffer(tmp);
+        long result = NumberParsing.parseIntegerInString(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return result;
+    }
+
+    private void checkRootBuffer(byte[] tmp) {
+        if (tmp == null) {
+            throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
+        }
+    }
+
+    String getRootWobblyString(boolean checkTrailing) {
+        RawJsonString raw = getRootRawJsonString(checkTrailing);
+        return unescapeWobbly(raw);
+    }
+
+    boolean getRootBool(boolean checkTrailing) {
+        long maxLen = peekRootLength();
+        long off = peekScalarStart();
+        boolean valueTrue = maxLen >= 4 && str4Ncmp(off, ATOM_TRUE) == 0
+                && (maxLen == 4 || isStructuralOrWhitespace(off + 4));
+        boolean valueFalse = maxLen >= 5 && str4Ncmp(off + 1, ATOM_ALSE) == 0
+                && (maxLen == 5 || isStructuralOrWhitespace(off + 5));
+        if (!valueTrue && !valueFalse) {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return valueTrue;
+    }
+
+    boolean isRootNull(boolean checkTrailing) {
+        long maxLen = peekRootLength();
+        long off = peekScalarStart();
+        boolean resultVal = maxLen >= 4 && str4Ncmp(off, ATOM_NULL) == 0
+                && (maxLen == 4 || isStructuralOrWhitespace(off + 4));
+        if (resultVal) {
+            if (checkTrailing && !jsonIter.isSingleToken()) {
+                throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+            }
+            advanceScalar();
+        } else if (ubyte(off) == 'n') {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        return resultVal;
+    }
+
+    RawJsonString getRootRawJsonString(boolean checkTrailing) {
+        long json = peekScalarStart();
+        if (ubyte(json) != '"') {
+            throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
+        }
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return new RawJsonString(jsonIter.buf(), json + 1);
+    }
+
+    String getRootString(boolean checkTrailing, boolean allowReplacement) {
+        RawJsonString raw = getRootRawJsonString(checkTrailing);
+        return unescape(raw, allowReplacement);
+    }
+
+    NumberType getRootNumberType(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1);
+        if (tmp == null) {
+            if (NumberParsing.checkIfInteger(jsonIter.buf(), peekScalarStart(), peekRootLength())) {
+                if (checkTrailing && !jsonIter.isSingleToken()) {
+                    throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+                }
+                return NumberType.BIG_INTEGER;
+            }
+            throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
+        }
+        NumberType answer = NumberParsing.getNumberType(MemorySegment.ofArray(tmp), 0);
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        return answer;
+    }
+
+    /**
+     * Parse this (root) value as a dynamically-typed number in a single pass, mirroring C++
+     * {@code value_iterator::get_root_number}: copy the scalar into a padded buffer and fill an
+     * {@link OnDemandNumber} via {@code numberparsing::parse_number} (which determines the type
+     * and the value together). An oversized big-integer token returns {@link ErrorCode#BIGINT_ERROR}.
+     */
+    OnDemandNumber getRootNumber(boolean checkTrailing) {
+        byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1);
+        if (tmp == null) {
+            // The buffer was too small; it can only be an (oversized) big integer or garbage.
+            if (NumberParsing.checkIfInteger(jsonIter.buf(), peekScalarStart(), peekRootLength())) {
+                if (checkTrailing && !jsonIter.isSingleToken()) {
+                    throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+                }
+                throw new SimdjsonError(ErrorCode.BIGINT_ERROR);
+            }
+            throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
+        }
+        OnDemandNumber num = new OnDemandNumber();
+        ErrorCode error = NumberParsing.parseNumber(MemorySegment.ofArray(tmp), 0, num);
+        if (error != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(error);
+        }
+        if (checkTrailing && !jsonIter.isSingleToken()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        advanceScalar();
+        return num;
+    }
+
+    /**
+     * Look up a field by name in order ({@code find_field_raw}). Fields must be accessed in
+     * the order they appear; returns {@code true} and leaves the iterator pointing at the
+     * matching value if found, {@code false} if the key is absent.
+     */
+    boolean findFieldRaw(byte[] key) {
+        try {
+            return findFieldRawImpl(key);
+        } catch (SimdjsonError ex) {
+            abandon();
+            throw ex;
+        }
+    }
+
+    private boolean findFieldRawImpl(byte[] key) {
+        ErrorCode error;
+        boolean hasValue;
+
+        if (atFirstField()) {
+            hasValue = true;
+        } else if (!isOpen()) {
+            return false;
+        } else {
+            error = skipChild();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            hasValue = hasNextField();
+        }
+        while (hasValue) {
+            RawJsonString actualKey = fieldKey();
+            error = fieldValue();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            if (actualKey.unsafeIsEqual(key)) {
+                return true;
+            }
+            // No match: skip the value and see if , or } is next.
+            error = skipChild();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            hasValue = hasNextField();
+        }
+        return false;
+    }
+
+    /**
+     * Look up a field by name without regard to key order
+     * ({@code find_field_unordered_raw}). If not found forward, it scans the rest from the
+     * beginning.
+     */
+    boolean findFieldUnorderedRaw(byte[] key) {
+        try {
+            return findFieldUnorderedRawImpl(key);
+        } catch (SimdjsonError ex) {
+            abandon();
+            throw ex;
+        }
+    }
+
+    private boolean findFieldUnorderedRawImpl(byte[] key) {
+        ErrorCode error;
+        boolean hasValue;
+
+        int searchStart = jsonIter.position();
+        boolean atFirst = atFirstField();
+
+        if (atFirst) {
+            hasValue = true;
+        } else if (!isOpen()) {
+            hasValue = resetObject();
+            atFirst = true;
+        } else {
+            error = skipChild();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            searchStart = jsonIter.position();
+            hasValue = hasNextField();
+        }
+
+        while (hasValue) {
+            RawJsonString actualKey = fieldKey();
+            error = fieldValue();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            if (actualKey.unsafeIsEqual(key)) {
+                return true;
+            }
+            error = skipChild();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            hasValue = hasNextField();
+        }
+        if (atFirst) {
+            return false;
+        }
+
+        // Search the rest of the fields from the beginning.
+        hasValue = resetObject();
+        while (true) {
+            RawJsonString actualKey = fieldKey();
+            error = fieldValue();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            if (actualKey.unsafeIsEqual(key)) {
+                return true;
+            }
+            error = skipChild();
+            if (error != ErrorCode.SUCCESS) {
+                throw new SimdjsonError(error);
+            }
+            if (jsonIter.position() == searchStart) {
+                return false;
+            }
+            hasValue = hasNextField();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Reset helpers (used by array/object counting)
+    // ------------------------------------------------------------------
+
+    /** Reset an array: move to the container start and re-run {@code started_array}. */
+    boolean resetArray() {
+        if (error() != null) {
+            throw new SimdjsonError(error());
+        }
+        moveAtContainerStart();
+        return startedArray();
+    }
+
+    /** Reset an object: move to the container start and re-run {@code started_object}. */
+    boolean resetObject() {
+        if (error() != null) {
+            throw new SimdjsonError(error());
+        }
+        moveAtContainerStart();
+        return startedObject();
+    }
+}
