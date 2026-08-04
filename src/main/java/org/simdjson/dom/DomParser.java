@@ -4,6 +4,7 @@ import org.simdjson.ErrorCode;
 import org.simdjson.PaddedInput;
 import org.simdjson.PaddedStringView;
 import org.simdjson.SimdjsonError;
+import org.simdjson.StreamFormat;
 import org.simdjson.internal.PaddedBufferAllocator;
 import org.simdjson.internal.SimdjsonConstants;
 import org.simdjson.internal.TapeRef;
@@ -329,6 +330,108 @@ public final class DomParser implements AutoCloseable {
             arena = Arena.ofConfined();
         }
         return arena;
+    }
+
+    /** The backend parser implementation (package-private, for {@link DomDocumentStream}). */
+    DomParserImpl implementation() {
+        return implementation;
+    }
+
+    /** The parser-owned document (package-private, for {@link DomDocumentStream}). */
+    Document document() {
+        return doc;
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@code byte[]} and return a forward-only stream.
+     *
+     * <p>Port of {@code dom::parser::parse_many}. The buffer is subdivided into
+     * {@code batchSize}-byte windows and parsed incrementally, producing one {@link DomElement}
+     * per document in each batch.
+     *
+     * @param buf       the concatenated JSON documents
+     * @param batchSize the window size
+     * @param format    the stream format
+     * @return a forward-only stream of DOM documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public DomDocumentStream parseMany(byte[] buf, long batchSize, StreamFormat format) {
+        Objects.requireNonNull(buf, "buf");
+        PaddedInput input = PaddedInput.of(buf);
+        return parseMany(input.asView(), batchSize, format, input);
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@code byte[]} with the default batch size and the
+     * whitespace-delimited (NDJSON) format.
+     *
+     * @param buf the concatenated JSON documents
+     * @return a forward-only stream of DOM documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public DomDocumentStream parseMany(byte[] buf) {
+        return parseMany(buf, SimdjsonConstants.DEFAULT_BATCH_SIZE, StreamFormat.WHITESPACE_DELIMITED);
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@code byte[]} with the whitespace-delimited
+     * (NDJSON) format and the given window size.
+     *
+     * @param buf       the concatenated JSON documents
+     * @param batchSize the window size
+     * @return a forward-only stream of DOM documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public DomDocumentStream parseMany(byte[] buf, long batchSize) {
+        return parseMany(buf, batchSize, StreamFormat.WHITESPACE_DELIMITED);
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@link String} with the default batch size and the
+     * whitespace-delimited (NDJSON) format.
+     *
+     * @param json the concatenated JSON documents
+     * @return a forward-only stream of DOM documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public DomDocumentStream parseMany(String json) {
+        Objects.requireNonNull(json, "json");
+        return parseMany(json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@link PaddedStringView}. The view is borrowed (not
+     * retained): it must outlive iteration.
+     *
+     * @param json      the (padded) concatenated JSON documents
+     * @param batchSize the window size
+     * @param format    the stream format
+     * @return a forward-only stream of DOM documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public DomDocumentStream parseMany(PaddedStringView json, long batchSize, StreamFormat format) {
+        return parseMany(json, batchSize, format, null);
+    }
+
+    /**
+     * Parse a stream of JSON documents from a {@link PaddedStringView}, optionally retaining a
+     * caller-provided {@link PaddedInput} whose native buffer must outlive iteration.
+     */
+    private DomDocumentStream parseMany(PaddedStringView json, long batchSize, StreamFormat format,
+                                        PaddedInput retained) {
+        Objects.requireNonNull(json, "json");
+        if (!json.hasSufficientPadding()) {
+            throw new SimdjsonError(ErrorCode.INSUFFICIENT_PADDING);
+        }
+        json.removeUtf8Bom();
+        long size = batchSize;
+        if (format == StreamFormat.COMMA_DELIMITED_ARRAY) {
+            PaddedStringView stripped = json.stripOuterArray();
+            MemorySegment data = stripped.data().asSlice(stripped.origin(), stripped.capacity() - stripped.origin());
+            return new DomDocumentStream(this, data, stripped.length(), (int) size, StreamFormat.COMMA_DELIMITED, retained);
+        }
+        MemorySegment data = json.data().asSlice(json.origin(), json.capacity() - json.origin());
+        return new DomDocumentStream(this, data, json.length(), (int) size, format, retained);
     }
 
     /**

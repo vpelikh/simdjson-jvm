@@ -101,10 +101,19 @@ final class TokenIterator {
     /**
      * The maximum length of the root token at {@code position} ({@code peek_root_length}):
      * the minimum of the distance to {@code position+1} and {@code position+2}.
+     *
+     * <p>Ports the C++ {@code uint32_t} return faithfully: the C++ code computes both 32-bit
+     * differences and selects the smaller, but a negative difference wraps to a huge unsigned
+     * value and is therefore never selected. This matters at the last document of a
+     * comma/json_sequence batch, where {@code position+2} may point at a stale (earlier) index.
      */
     long peekRootLength(int pos) {
-        long d1 = (peekIndex(pos + 1) & 0xFFFFFFFFL) - (peekIndex(pos) & 0xFFFFFFFFL);
-        long d2 = (peekIndex(pos + 2) & 0xFFFFFFFFL) - (peekIndex(pos) & 0xFFFFFFFFL);
-        return Math.min(d1, d2);
+        long v0 = peekIndex(pos) & 0xFFFFFFFFL;
+        long v1 = peekIndex(pos + 1) & 0xFFFFFFFFL;
+        long v2 = peekIndex(pos + 2) & 0xFFFFFFFFL;
+        long d1 = v1 - v0;
+        long d2 = v2 - v0;
+        // C++ uint32 wrap: a negative d2 becomes huge, so d1 wins; otherwise pick the smaller.
+        return (d2 < 0 || d2 >= d1) ? d1 : d2;
     }
 }

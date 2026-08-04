@@ -1,0 +1,202 @@
+package org.simdjson.dom;
+
+import org.junit.jupiter.api.Test;
+import org.simdjson.StreamFormat;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Exercises the DOM document stream (issue #11): {@link DomDocumentStream} for NDJSON,
+ * RFC 7464 (RS-delimited), comma-delimited and newline-delimited formats.
+ */
+class DomDocumentStreamTest {
+
+    private static List<Long> rootInt64s(DomDocumentStream stream) {
+        List<Long> result = new ArrayList<>();
+        for (DomElement doc : stream) {
+            result.add(doc.getInt64());
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------------ NDJSON / whitespace
+
+    @Test
+    void parsesNewlineDelimitedIntegers() {
+        try (DomParser parser = new DomParser()) {
+            String json = "1\n2\n3\n4\n5\n";
+            List<Long> got = rootInt64s(parser.parseMany(json.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(List.of(1L, 2L, 3L, 4L, 5L), got);
+        }
+    }
+
+    @Test
+    void parsesWhitespaceDelimitedObjects() {
+        try (DomParser parser = new DomParser()) {
+            String json = "{\"a\":1} {\"a\":2} {\"a\":3}";
+            List<Long> got = new ArrayList<>();
+            for (DomElement doc : parser.parseMany(json.getBytes(StandardCharsets.UTF_8))) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    @Test
+    void singleDocument() {
+        try (DomParser parser = new DomParser()) {
+            assertEquals(List.of(7L), rootInt64s(parser.parseMany(new byte[]{'7'})));
+        }
+    }
+
+    @Test
+    void emptyInputYieldsNoDocuments() {
+        try (DomParser parser = new DomParser()) {
+            assertEquals(List.of(), rootInt64s(parser.parseMany(new byte[0])));
+        }
+    }
+
+    @Test
+    void iteratesAcrossBatchBoundaries() {
+        try (DomParser parser = new DomParser()) {
+            // Self-delimiting object documents (each `{"i":N}`) force a document to span the
+            // batch boundary. Scalar-number windows can legally split a number into two JSON
+            // documents (e.g. `67` -> `6` + `7`), so use containers instead.
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 100; i++) {
+                sb.append("{\"i\":").append(i).append("}\n");
+            }
+            List<Long> got = new ArrayList<>();
+            for (DomElement doc : parser.parseMany(sb.toString().getBytes(StandardCharsets.UTF_8), 64)) {
+                got.add(doc.atKey("i").getInt64());
+            }
+            List<Long> expected = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                expected.add((long) i);
+            }
+            assertEquals(expected, got);
+        }
+    }
+
+    @Test
+    void sizeInBytesReflectsInput() {
+        try (DomParser parser = new DomParser()) {
+            byte[] bytes = "1\n2\n".getBytes(StandardCharsets.UTF_8);
+            assertEquals(4, parser.parseMany(bytes).sizeInBytes());
+        }
+    }
+
+    @Test
+    void forEachStyleIteration() {
+        try (DomParser parser = new DomParser()) {
+            String json = "10\n20\n30\n";
+            int count = 0;
+            long sum = 0;
+            for (DomElement doc : parser.parseMany(json.getBytes(StandardCharsets.UTF_8))) {
+                count++;
+                sum += doc.getInt64();
+            }
+            assertEquals(3, count);
+            assertEquals(60L, sum);
+        }
+    }
+
+    // ------------------------------------------------------------------ newline_delimited
+
+    @Test
+    void newlineDelimitedFormat() {
+        try (DomParser parser = new DomParser()) {
+            String json = "{\"x\":1}\n{\"x\":2}\n{\"x\":3}\n";
+            List<Long> got = new ArrayList<>();
+            for (DomElement doc : parser.parseMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.NEWLINE_DELIMITED)) {
+                got.add(doc.atKey("x").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    // ------------------------------------------------------------------ json_sequence (RFC 7464)
+
+    @Test
+    void jsonSequenceObjects() {
+        try (DomParser parser = new DomParser()) {
+            byte[] json = new byte[]{
+                    0x1E, '{', '}', 0x1E, '{', '"', 'a', '"', ':', '1', '}', 0x1E, '[', '1', ']'
+            };
+            assertEquals(List.of(ElementType.OBJECT.name(), ElementType.OBJECT.name(),
+                            ElementType.ARRAY.name()),
+                    rootTypes(parser.parseMany(json, 100, StreamFormat.JSON_SEQUENCE)));
+        }
+    }
+
+    private static List<String> rootTypes(DomDocumentStream stream) {
+        List<String> result = new ArrayList<>();
+        for (DomElement doc : stream) {
+            result.add(doc.type().name());
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------------ comma_delimited
+
+    @Test
+    void commaDelimited() {
+        try (DomParser parser = new DomParser()) {
+            String json = "{\"a\":1},{\"a\":2},{\"a\":3}";
+            List<Long> got = new ArrayList<>();
+            for (DomElement doc : parser.parseMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.COMMA_DELIMITED)) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    @Test
+    void commaDelimitedArray() {
+        try (DomParser parser = new DomParser()) {
+            String json = "[{\"a\":1},{\"a\":2},{\"a\":3}]";
+            List<Long> got = new ArrayList<>();
+            for (DomElement doc : parser.parseMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.COMMA_DELIMITED_ARRAY)) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    // ------------------------------------------------------------------ misc
+
+    @Test
+    void iteratorRunsOutWithNoSuchElement() {
+        try (DomParser parser = new DomParser();
+             DomDocumentStream stream = parser.parseMany(new byte[]{'1'})) {
+            java.util.Iterator<DomElement> it = stream.iterator();
+            assertTrue(it.hasNext());
+            DomElement first = it.next();
+            assertEquals(1L, first.getInt64());
+            assertThrows(NoSuchElementException.class, it::next);
+        }
+    }
+
+    @Test
+    void streamIsAutoCloseable() {
+        // `new byte[]{'1'}` has no spare padding, so parseMany(byte[]) owns a padded native
+        // copy; closing the stream must release it (this completes cleanly via try-with-resources).
+        try (DomParser parser = new DomParser();
+             DomDocumentStream stream = parser.parseMany(new byte[]{'1'})) {
+            assertEquals(1, stream.sizeInBytes());
+            for (DomElement d : stream) {
+                assertEquals(1L, d.getInt64());
+            }
+        }
+    }
+}

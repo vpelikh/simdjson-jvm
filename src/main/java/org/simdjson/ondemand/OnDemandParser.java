@@ -4,6 +4,7 @@ import org.simdjson.ErrorCode;
 import org.simdjson.PaddedInput;
 import org.simdjson.PaddedStringView;
 import org.simdjson.SimdjsonError;
+import org.simdjson.StreamFormat;
 import org.simdjson.internal.SimdjsonConstants;
 import org.simdjson.internal.Stage1Mode;
 import org.simdjson.vector.DomParserImpl;
@@ -223,6 +224,110 @@ public final class OnDemandParser implements AutoCloseable {
             retainedInput.close();
             retainedInput = null;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // iterate_many (document stream)
+    // ------------------------------------------------------------------
+
+    /**
+     * Start iterating over multiple JSON documents in a single buffer (batched NDJSON and related
+     * stream parsing).
+     *
+     * <p>Port of {@code ondemand::parser::iterate_many}. The buffer is subdivided into
+     * {@code batchSize}-byte windows and parsed incrementally. The returned stream owns no input:
+     * the {@code byte[]} is copied into a retained padded buffer that stays alive until the next
+     * {@code iterate}/{@code iterateMany} or {@link #close()}.
+     *
+     * @param buf       the concatenated JSON documents
+     * @param batchSize the window size (raised to at least
+     *        {@link SimdjsonConstants#MINIMAL_BATCH_SIZE})
+     * @param format    the stream format
+     * @return a forward-only stream of documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public OnDemandDocumentStream iterateMany(byte[] buf, long batchSize, StreamFormat format) {
+        Objects.requireNonNull(buf, "buf");
+        releaseRetainedInput();
+        PaddedInput input = PaddedInput.of(buf);
+        retainedInput = input;
+        return iterateManyInternal(input.asView(), batchSize, format);
+    }
+
+    /**
+     * Start iterating over multiple JSON documents in a single buffer with the default batch size
+     * and the whitespace-delimited (NDJSON) format.
+     *
+     * @param buf the concatenated JSON documents
+     * @return a forward-only stream of documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public OnDemandDocumentStream iterateMany(byte[] buf) {
+        return iterateMany(buf, SimdjsonConstants.DEFAULT_BATCH_SIZE, StreamFormat.WHITESPACE_DELIMITED);
+    }
+
+    /**
+     * Start iterating over multiple JSON documents in a single buffer with the whitespace-delimited
+     * (NDJSON) format.
+     *
+     * @param buf       the concatenated JSON documents
+     * @param batchSize the window size
+     * @return a forward-only stream of documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public OnDemandDocumentStream iterateMany(byte[] buf, long batchSize) {
+        return iterateMany(buf, batchSize, StreamFormat.WHITESPACE_DELIMITED);
+    }
+
+    /**
+     * Start iterating over multiple JSON documents in a {@link String} with the default batch size
+     * and the whitespace-delimited (NDJSON) format.
+     *
+     * @param json the concatenated JSON documents
+     * @return a forward-only stream of documents
+     * @throws SimdjsonError if the stream cannot be created
+     */
+    public OnDemandDocumentStream iterateMany(String json) {
+        Objects.requireNonNull(json, "json");
+        return iterateMany(json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Start iterating over multiple JSON documents in a single {@link PaddedStringView}. The view
+     * is borrowed (not retained): it must outlive iteration.
+     *
+     * @param json      the (padded) concatenated JSON documents
+     * @param batchSize the window size
+     * @param format    the stream format
+     * @return a forward-only stream of documents
+     * @throws SimdjsonError if there is insufficient padding or the stream cannot be created
+     */
+    public OnDemandDocumentStream iterateMany(PaddedStringView json, long batchSize, StreamFormat format) {
+        Objects.requireNonNull(json, "json");
+        return iterateManyInternal(json, batchSize, format);
+    }
+
+    /**
+     * Internal stream construction. For {@link StreamFormat#COMMA_DELIMITED_ARRAY}, strips the
+     * outer array brackets by advancing a zero-copy view over the same buffer (which is never
+     * mutated).
+     */
+    private OnDemandDocumentStream iterateManyInternal(PaddedStringView json, long batchSize,
+                                                       StreamFormat format) {
+        if (!json.hasSufficientPadding()) {
+            throw new SimdjsonError(ErrorCode.INSUFFICIENT_PADDING);
+        }
+        json.removeUtf8Bom();
+        long size = batchSize;
+        if (format == StreamFormat.COMMA_DELIMITED_ARRAY) {
+            PaddedStringView stripped = json.stripOuterArray();
+            MemorySegment data = stripped.data().asSlice(stripped.origin(), stripped.capacity() - stripped.origin());
+            return new OnDemandDocumentStream(this, data, stripped.length(), size, StreamFormat.COMMA_DELIMITED);
+        }
+        documentLen = json.length();
+        // The whole padded buffer, readable across its full padded capacity, is passed to stage 1.
+        MemorySegment data = json.data().asSlice(json.origin(), json.capacity() - json.origin());
+        return new OnDemandDocumentStream(this, data, json.length(), size, format);
     }
 
     /**

@@ -1,0 +1,276 @@
+package org.simdjson.ondemand;
+
+import org.junit.jupiter.api.Test;
+import org.simdjson.ErrorCode;
+import org.simdjson.SimdjsonError;
+import org.simdjson.StreamFormat;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Exercises the on-demand document stream (issue #11): {@link OnDemandDocumentStream} for
+ * NDJSON, RFC 7464 (RS-delimited), comma-delimited and newline-delimited formats.
+ */
+class OnDemandDocumentStreamTest {
+
+    private static List<Long> ints(OnDemandDocumentStream stream) {
+        List<Long> result = new ArrayList<>();
+        for (OnDemandDocument doc : stream) {
+            result.add(doc.getInt64());
+        }
+        return result;
+    }
+
+    private static List<String> strings(OnDemandDocumentStream stream) {
+        List<String> result = new ArrayList<>();
+        for (OnDemandDocument doc : stream) {
+            result.add(doc.getString());
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------------ NDJSON / whitespace
+
+    @Test
+    void parsesNewlineDelimitedIntegers() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "1\n2\n3\n4\n5\n";
+            List<Long> got = ints(parser.iterateMany(json.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(List.of(1L, 2L, 3L, 4L, 5L), got);
+        }
+    }
+
+    @Test
+    void parsesWhitespaceDelimitedObjects() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "{\"a\":1} {\"a\":2} {\"a\":3}";
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(json.getBytes(StandardCharsets.UTF_8))) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    @Test
+    void singleDocument() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(List.of(7L), ints(parser.iterateMany(new byte[]{'7'})));
+        }
+    }
+
+    @Test
+    void emptyInputYieldsNoDocuments() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(List.of(), ints(parser.iterateMany(new byte[0])));
+        }
+    }
+
+    @Test
+    void iteratesAcrossBatchBoundaries() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // Self-delimiting object documents (each `{"i":N}`) force a document to span the
+            // batch boundary. Scalar-number windows can legally split a number into two JSON
+            // documents (e.g. `67` -> `6` + `7`), so use containers instead.
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 100; i++) {
+                sb.append("{\"i\":").append(i).append("}\n");
+            }
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(sb.toString().getBytes(StandardCharsets.UTF_8), 64)) {
+                got.add(doc.atKey("i").getInt64());
+            }
+            List<Long> expected = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                expected.add((long) i);
+            }
+            assertEquals(expected, got);
+        }
+    }
+
+    @Test
+    void sizeInBytesReflectsInput() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            byte[] bytes = "1\n2\n".getBytes(StandardCharsets.UTF_8);
+            assertEquals(4, parser.iterateMany(bytes).sizeInBytes());
+        }
+    }
+
+    @Test
+    void forEachStyleIteration() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "10\n20\n30\n";
+            int count = 0;
+            long sum = 0;
+            for (OnDemandDocument doc : parser.iterateMany(json.getBytes(StandardCharsets.UTF_8))) {
+                count++;
+                sum += doc.getInt64();
+            }
+            assertEquals(3, count);
+            assertEquals(60L, sum);
+        }
+    }
+
+    // ------------------------------------------------------------------ newline_delimited
+
+    @Test
+    void newlineDelimitedFormat() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "{\"x\":1}\n{\"x\":2}\n{\"x\":3}\n";
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.NEWLINE_DELIMITED)) {
+                got.add(doc.atKey("x").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    // ------------------------------------------------------------------ json_sequence (RFC 7464)
+
+    @Test
+    void jsonSequenceObjects() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // RS (0x1E) delimiters with a leading RS per RFC 7464.
+            byte[] json = new byte[]{
+                    0x1E, '{', '}', 0x1E, '{', '"', 'a', '"', ':', '1', '}', 0x1E, '[', '1', ']'
+            };
+            List<String> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(json, 100, StreamFormat.JSON_SEQUENCE)) {
+                got.add(doc.type().name());
+            }
+            assertEquals(List.of("OBJECT", "OBJECT", "ARRAY"), got);
+        }
+    }
+
+    @Test
+    void jsonSequenceScalars() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // RS-delimited scalar documents, each followed by a newline (RFC 7464 practice).
+            // A scalar must be followed by whitespace so the number parser recognizes its end.
+            byte[] json = new byte[]{
+                    0x1E, '1', '\n', 0x1E, '"', 'h', 'i', '"', '\n', 0x1E, 't', 'r', 'u', 'e', '\n'
+            };
+            List<Object> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(json, 100, StreamFormat.JSON_SEQUENCE)) {
+                switch (doc.type()) {
+                    case NUMBER:
+                        got.add(doc.getInt64());
+                        break;
+                    case STRING:
+                        got.add(doc.getString());
+                        break;
+                    case BOOLEAN:
+                        got.add(doc.getBool());
+                        break;
+                    default:
+                        got.add(doc.type());
+                }
+            }
+            assertEquals(List.of(1L, "hi", true), got);
+        }
+    }
+
+    // ------------------------------------------------------------------ comma_delimited
+
+    @Test
+    void commaDelimited() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "{\"a\":1},{\"a\":2},{\"a\":3}";
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.COMMA_DELIMITED)) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    @Test
+    void commaDelimitedArray() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "[{\"a\":1},{\"a\":2},{\"a\":3}]";
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.COMMA_DELIMITED_ARRAY)) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), got);
+        }
+    }
+
+    @Test
+    void commaDelimitedWithNestedCommas() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "[1,[2,3]],{\"a\":4}";
+            List<String> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(
+                    json.getBytes(StandardCharsets.UTF_8), 100, StreamFormat.COMMA_DELIMITED)) {
+                got.add(doc.type().name());
+            }
+            assertEquals(List.of("ARRAY", "OBJECT"), got);
+        }
+    }
+
+    // ------------------------------------------------------------------ errors / misc
+
+    @Test
+    void iteratorRunsOutWithNoSuchElement() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocumentStream stream = parser.iterateMany(new byte[]{'1'});
+            java.util.Iterator<OnDemandDocument> it = stream.iterator();
+            assertTrue(it.hasNext());
+            it.next();
+            assertThrows(NoSuchElementException.class, it::next);
+        }
+    }
+
+    @Test
+    void stringDocuments() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String json = "\"a\"\n\"b\"\n\"c\"\n";
+            List<String> got = strings(parser.iterateMany(json.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(List.of("a", "b", "c"), got);
+        }
+    }
+
+    @Test
+    void multilineObjectAcrossLines() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // Pretty-printed multi-line JSON documents in whitespace-delimited mode: a single
+            // document may span many lines.
+            String json = "{\n  \"a\": 1,\n  \"b\": [1, 2]\n}\n{\n  \"a\": 2\n}\n";
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(json.getBytes(StandardCharsets.UTF_8))) {
+                got.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L), got);
+        }
+    }
+
+    @Test
+    void matchesDomStream() {
+        // Cross-validate the on-demand and DOM document streams (issue #11 testing list).
+        String json = "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n";
+        try (OnDemandParser od = new OnDemandParser();
+             org.simdjson.dom.DomParser dom = new org.simdjson.dom.DomParser()) {
+            List<Long> odVals = new ArrayList<>();
+            for (OnDemandDocument doc : od.iterateMany(json.getBytes(StandardCharsets.UTF_8))) {
+                odVals.add(doc.atKey("a").getInt64());
+            }
+            List<Long> domVals = new ArrayList<>();
+            for (org.simdjson.dom.DomElement doc : dom.parseMany(json.getBytes(StandardCharsets.UTF_8))) {
+                domVals.add(doc.atKey("a").getInt64());
+            }
+            assertEquals(List.of(1L, 2L, 3L), odVals);
+            assertEquals(odVals, domVals);
+        }
+    }
+}

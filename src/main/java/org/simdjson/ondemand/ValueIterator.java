@@ -572,7 +572,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1);
         checkRootBuffer(tmp);
         long result = NumberParsing.parseUnsigned(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -583,7 +583,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1);
         checkRootBuffer(tmp);
         long result = NumberParsing.parseInteger(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -594,7 +594,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1);
         checkRootBuffer(tmp);
         double result = NumberParsing.parseDouble(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -605,7 +605,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1 + 1);
         checkRootBuffer(tmp);
         double result = NumberParsing.parseDoubleInString(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -616,7 +616,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1 + 1);
         checkRootBuffer(tmp);
         long result = NumberParsing.parseUnsignedInString(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -627,7 +627,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 20 + 1 + 1);
         checkRootBuffer(tmp);
         long result = NumberParsing.parseIntegerInString(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -655,7 +655,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         if (!valueTrue && !valueFalse) {
             throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
         }
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -668,7 +668,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         boolean resultVal = maxLen >= 4 && str4Ncmp(off, ATOM_NULL) == 0
                 && (maxLen == 4 || isStructuralOrWhitespace(off + 4));
         if (resultVal) {
-            if (checkTrailing && !jsonIter.isSingleToken()) {
+            if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
                 throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
             }
             advanceScalar();
@@ -683,7 +683,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         if (ubyte(json) != '"') {
             throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
         }
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();
@@ -699,7 +699,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         byte[] tmp = copyToBuffer(peekScalarStart(), peekRootLength(), 1074 + 8 + 1);
         if (tmp == null) {
             if (NumberParsing.checkIfInteger(jsonIter.buf(), peekScalarStart(), peekRootLength())) {
-                if (checkTrailing && !jsonIter.isSingleToken()) {
+                if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
                     throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
                 }
                 return NumberType.BIG_INTEGER;
@@ -707,7 +707,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
         }
         NumberType answer = NumberParsing.getNumberType(MemorySegment.ofArray(tmp), 0);
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         return answer;
@@ -724,7 +724,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         if (tmp == null) {
             // The buffer was too small; it can only be an (oversized) big integer or garbage.
             if (NumberParsing.checkIfInteger(jsonIter.buf(), peekScalarStart(), peekRootLength())) {
-                if (checkTrailing && !jsonIter.isSingleToken()) {
+                if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
                     throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
                 }
                 throw new SimdjsonError(ErrorCode.BIGINT_ERROR);
@@ -736,7 +736,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         if (error != ErrorCode.SUCCESS) {
             throw new SimdjsonError(error);
         }
-        if (checkTrailing && !jsonIter.isSingleToken()) {
+        if (checkTrailing && !jsonIter.streaming() && !jsonIter.isSingleToken()) {
             throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
         }
         advanceScalar();

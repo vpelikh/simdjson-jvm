@@ -347,6 +347,17 @@ class OnDemandParserTest {
         }
     }
 
+    @Test
+    void rootScalarDetectsTrailingContent() {
+        // A single-document scalar with trailing content (non-streaming) must still be rejected.
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(ErrorCode.TRAILING_CONTENT,
+                    assertThrows(SimdjsonError.class, () -> parser.iterate("42 true").getInt64()).error());
+            assertEquals(ErrorCode.TRAILING_CONTENT,
+                    assertThrows(SimdjsonError.class, () -> parser.iterate("2 3").getInt64()).error());
+        }
+    }
+
     // ------------------------------------------------------------------ number-in-string & root accessors
 
     @Test

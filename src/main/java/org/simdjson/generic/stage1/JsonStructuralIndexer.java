@@ -165,7 +165,12 @@ public final class JsonStructuralIndexer {
                 }
             }
             // Truncate the input to the end of the last complete document (or zero).
-            long newCount = FindNextDocumentIndex.findNextDocumentIndex(buf, indexer.segment(), (int) finalN);
+            // A root scalar (number/true/false/null) whose token reaches the window end may be
+            // incomplete, so defer the last document in that case instead of truncating it.
+            boolean deferLast = !haveUnclosedString
+                    && FindNextDocumentIndex.endsWithPartialScalar(buf, indexer.segment(), (int) finalN, len);
+            long newCount = FindNextDocumentIndex.findNextDocumentIndex(
+                    buf, indexer.segment(), (int) finalN, deferLast);
             if (newCount == 0 && finalN > 0) {
                 if (indexer.readAt(0) == 0) {
                     // If the buffer is partial and we started at index 0 but the document is
@@ -189,6 +194,84 @@ public final class JsonStructuralIndexer {
             // Store the initial n so the client can tell whether we used truncation.
             indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
             // This next line is critical, do not change it unless you understand what you are doing.
+            indexer.writeAt((int) finalN, len);
+            if (finalN == 0) {
+                return ErrorCode.EMPTY;
+            }
+        } else if (partial == Stage1Mode.JSON_SEQUENCE_PARTIAL) {
+            // RFC 7464: use RS positions for batch boundaries.
+            if (haveUnclosedString) {
+                finalN--;
+                if (finalN == 0) {
+                    return ErrorCode.CAPACITY;
+                }
+            }
+            // A discarded unclosed string caps how far the filter may scan.
+            long scanLen = haveUnclosedString ? indexer.readAt((int) finalN) : len;
+            long newCount = FindNextDocumentIndex.findNextDocumentIndexJsonSequence(
+                    buf, indexer.segment(), (int) finalN, len, false, scanLen);
+            if (newCount == FindNextDocumentIndex.DOCUMENT_TOO_LARGE) {
+                return ErrorCode.CAPACITY;
+            }
+            if (newCount == 0) {
+                // An EMPTY batch must still advance next_batch_start, or document_stream
+                // re-parses the same bytes forever. The filter stored the resume offset in slot 0.
+                // CAPACITY when it cannot.
+                long nextBatchStart = indexer.readAt(0);
+                if (nextBatchStart == 0) {
+                    return ErrorCode.CAPACITY;
+                }
+                setNStructuralIndexesCallback.set(0);
+                return ErrorCode.EMPTY;
+            }
+            finalN = newCount;
+        } else if (partial == Stage1Mode.JSON_SEQUENCE_FINAL) {
+            // RFC 7464: final batch, last document extends to EOF.
+            // A discarded unclosed string caps how far the filter may scan.
+            if (haveUnclosedString) {
+                finalN--;
+            }
+            long scanLen = haveUnclosedString ? indexer.readAt((int) finalN) : len;
+            finalN = FindNextDocumentIndex.findNextDocumentIndexJsonSequence(
+                    buf, indexer.segment(), (int) finalN, len, true, scanLen);
+            indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
+            indexer.writeAt((int) finalN, len);
+            if (finalN == 0) {
+                return ErrorCode.EMPTY;
+            }
+        } else if (partial == Stage1Mode.COMMA_DELIMITED_PARTIAL) {
+            // Comma-delimited: filter root-level commas, use comma positions for batch boundaries.
+            if (haveUnclosedString) {
+                finalN--;
+                if (finalN == 0) {
+                    return ErrorCode.CAPACITY;
+                }
+            }
+            long newCount = FindNextDocumentIndex.filterCommaDelimited(
+                    buf, indexer.segment(), (int) finalN, len, false);
+            if (newCount == FindNextDocumentIndex.DOCUMENT_TOO_LARGE) {
+                return ErrorCode.CAPACITY;
+            }
+            if (newCount == 0) {
+                // An EMPTY batch must still advance next_batch_start, or document_stream
+                // re-parses the same bytes forever. The filter stored the resume offset in slot 0.
+                // CAPACITY when it cannot.
+                long nextBatchStart = indexer.readAt(0);
+                if (nextBatchStart == 0) {
+                    return ErrorCode.CAPACITY;
+                }
+                setNStructuralIndexesCallback.set(0);
+                return ErrorCode.EMPTY;
+            }
+            finalN = newCount;
+        } else if (partial == Stage1Mode.COMMA_DELIMITED_FINAL) {
+            // Comma-delimited: final batch, last document extends to EOF.
+            if (haveUnclosedString) {
+                finalN--;
+            }
+            finalN = FindNextDocumentIndex.filterCommaDelimited(
+                    buf, indexer.segment(), (int) finalN, len, true);
+            indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
             indexer.writeAt((int) finalN, len);
             if (finalN == 0) {
                 return ErrorCode.EMPTY;

@@ -36,6 +36,18 @@ public final class SimdjsonConstants {
     public static final int SIMDJSON_PADDING = 64;
 
     /**
+     * The default batch size used by {@code parse_many}/{@code iterate_many}
+     * ({@code ondemand::DEFAULT_BATCH_SIZE = dom::DEFAULT_BATCH_SIZE = 1000000}).
+     */
+    public static final long DEFAULT_BATCH_SIZE = 1_000_000L;
+
+    /**
+     * The minimum batch size used by {@code parse_many}/{@code iterate_many}
+     * ({@code MINIMAL_BATCH_SIZE = 32}). Batch sizes below this are raised to it.
+     */
+    public static final int MINIMAL_BATCH_SIZE = 32;
+
+    /**
      * By default, simdjson supports this many nested objects and arrays
      * ({@code DEFAULT_MAX_DEPTH = 1024}). This is the default for
      * {@code parser::max_depth()}.

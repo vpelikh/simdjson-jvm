@@ -323,9 +323,15 @@ public final class DomParserImpl implements AutoCloseable {
             return ErrorCode.CAPACITY; // overflow
         }
         long maxStructures = rounded + 9;
+        // Defensive parity with the C++ guard (max_structures > SIZE_MAX / sizeof(uint32_t)):
+        // the structural index array is addressed by a 32-bit int here, so an overflowing count
+        // must be rejected rather than silently clamped.
+        if (maxStructures > Integer.MAX_VALUE) {
+            return ErrorCode.CAPACITY;
+        }
         try {
             // +1 so index 0 ("start of document") always has a slot.
-            MemorySegment structural = allocateStructuralIndexes(Math.min(maxStructures, Integer.MAX_VALUE));
+            MemorySegment structural = allocateStructuralIndexes(maxStructures);
             setStructuralIndexes(structural);
             structural.set(ValueLayout.JAVA_INT, 0, 0);
             setNStructuralIndexes(0);
@@ -350,7 +356,8 @@ public final class DomParserImpl implements AutoCloseable {
      * @return {@link ErrorCode#SUCCESS} if there was no error, otherwise the error code
      */
     public ErrorCode setMaxDepth(long newMaxDepth) {
-        if (newMaxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
+        // A depth of 0 would let stage 2 write to element zero of an empty stack (heap OOB).
+        if (newMaxDepth == 0 || newMaxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
             return ErrorCode.CAPACITY;
         }
         try {

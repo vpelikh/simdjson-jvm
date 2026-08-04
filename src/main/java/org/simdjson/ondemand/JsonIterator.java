@@ -51,12 +51,16 @@ final class JsonIterator {
     private final int nStructuralIndexes;
 
     JsonIterator(MemorySegment buf, OnDemandParser parser) {
+        this(buf, parser, 0);
+    }
+
+    JsonIterator(MemorySegment buf, OnDemandParser parser, int rootPosition) {
         MemorySegment structuralIndexes = parser.implementation().structuralIndexes();
-        this.token = new TokenIterator(buf, structuralIndexes, 0);
+        this.token = new TokenIterator(buf, structuralIndexes, rootPosition);
         this.parser = parser;
         this.stringBufLoc = 0;
         this.depth = 1;
-        this.root = 0;
+        this.root = rootPosition;
         this.streaming = false;
         this.nStructuralIndexes = parser.implementation().nStructuralIndexes();
     }
@@ -94,6 +98,37 @@ final class JsonIterator {
     /** Tell whether we should run in streaming mode. */
     boolean streaming() {
         return streaming;
+    }
+
+    /** Set whether the iterator runs in streaming (parse_many) mode. */
+    void setStreaming(boolean streaming) {
+        this.streaming = streaming;
+    }
+
+    /**
+     * Set the root token position (the start of the current document in the batch).
+     */
+    void setRoot(int root) {
+        this.root = root;
+    }
+
+    /** Set the current token position. */
+    void setPosition(int position) {
+        token.setPosition(position);
+    }
+
+    /**
+     * Consume the current character if it equals {@code c}, advancing the iterator. Port of
+     * {@code json_iterator::consume_character}.
+     *
+     * @return {@link ErrorCode#SUCCESS} if consumed, {@link ErrorCode#TAPE_ERROR} otherwise
+     */
+    ErrorCode consumeCharacter(char c) {
+        if (byteAt(peekCurrent()) == c) {
+            returnCurrentAndAdvance();
+            return ErrorCode.SUCCESS;
+        }
+        return ErrorCode.TAPE_ERROR;
     }
 
     /** The position of the root token. */

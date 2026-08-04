@@ -18,7 +18,7 @@ import java.util.Iterator;
  */
 public final class OnDemandDocument {
 
-    private final JsonIterator iter;
+    private JsonIterator iter;
 
     /**
      * Create a new invalid document.
@@ -33,6 +33,21 @@ public final class OnDemandDocument {
 
     static OnDemandDocument start(JsonIterator iter) {
         return new OnDemandDocument(iter);
+    }
+
+    /**
+     * Re-anchor this document to a new iterator (used by the document stream when moving to a
+     * new batch). Package-private: this invalidates any previously retrieved values.
+     */
+    void reanchor(JsonIterator iter) {
+        this.iter = iter;
+    }
+
+    /**
+     * The current iterator (package-private, invalid when {@code null}).
+     */
+    JsonIterator iter() {
+        return iter;
     }
 
     private JsonIterator iterOrThrow() {

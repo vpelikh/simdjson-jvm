@@ -6,6 +6,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 
+import static org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING;
+
 /**
  * A user-provided string that promises it has extra padded bytes at the end for
  * use with the SIMD parsers.
@@ -152,6 +154,51 @@ public final class PaddedStringView {
         byte[] out = new byte[length];
         MemorySegment.copy(data, ValueLayout.JAVA_BYTE, origin, out, 0, length);
         return out;
+    }
+
+    /**
+     * Strip the leading/trailing JSON whitespace and the outer {@code [} / {@code ]} of a JSON
+     * array, returning a zero-copy view of the array contents (for
+     * {@link StreamFormat#COMMA_DELIMITED_ARRAY}).
+     *
+     * <p>Port of the bracket/whitespace stripping in C++
+     * {@code dom::parser::parse_many(...)} and {@code ondemand::parser::iterate_many(...)}: the
+     * pointer and length are adjusted in place rather than copying the buffer.
+     *
+     * @return a view over the array contents, or an empty view if the outer brackets are absent
+     * @throws SimdjsonError if the content is not a valid {@code [ ... ]} array
+     */
+    public PaddedStringView stripOuterArray() {
+        int start = origin;
+        int end = origin + length;
+        while (start < end && isJsonWhitespace(data.get(ValueLayout.JAVA_BYTE, start))) {
+            start++;
+        }
+        if (start >= end || data.get(ValueLayout.JAVA_BYTE, start) != '[') {
+            throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+        }
+        start++;
+        while (end > start && isJsonWhitespace(data.get(ValueLayout.JAVA_BYTE, end - 1))) {
+            end--;
+        }
+        if (end <= start || data.get(ValueLayout.JAVA_BYTE, end - 1) != ']') {
+            throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+        }
+        end--;
+        return new PaddedStringView(data, start, end - start, capacity - (start - origin));
+    }
+
+    /**
+     * Whether the given byte is JSON whitespace (space, tab, line feed or carriage return).
+     *
+     * <p>Port of the whitespace checks in C++ {@code dom::parser::parse_many}: the four JSON
+     * whitespace characters are excluded explicitly, matching upstream.
+     *
+     * @param c the byte value (0..255)
+     * @return {@code true} for {@code ' '}, {@code '\t'}, {@code '\n'} and {@code '\r'}
+     */
+    private static boolean isJsonWhitespace(byte c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     }
 
     /**
