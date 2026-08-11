@@ -1,0 +1,210 @@
+package org.simdjson.internal;
+
+import org.simdjson.dom.FracturedJsonOptions;
+
+/**
+ * Fractured JSON formatter (port of the C++ {@code fractured_formatter} CRTP
+ * helper from {@code internal/fractured_formatter.h}).
+ *
+ * <p>The formatter holds the output buffer and the layout state (current
+ * {@link LayoutMode} and line length) that drive how newlines, indents and spaces
+ * are printed.
+ *
+ * <p>The base-formatter primitives (comma, start/end container, atoms, keys,
+ * strings) mirror {@code simdjson::internal::base_formatter}; they write into a
+ * {@link StringBuilder} and escape strings. Only the CRTP hooks
+ * ({@link #printNewline()}, {@link #printIndents(long)}, {@link #printSpace()})
+ * update {@link #currentLineLength}.
+ */
+public final class FracturedFormatter {
+
+    private final StringBuilder buffer = new StringBuilder();
+    private final FracturedJsonOptions options;
+
+    private LayoutMode currentLayout = LayoutMode.EXPANDED;
+    private long currentLineLength;
+
+    /**
+     * Create a formatter with the given options.
+     */
+    public FracturedFormatter(FracturedJsonOptions opts) {
+        this.options = opts;
+    }
+
+    // ------------------------------------------------------------------
+    // Buffer access
+    // ------------------------------------------------------------------
+
+    /** Write a single character (does not affect line-length tracking). */
+    public void oneChar(char c) {
+        buffer.append(c);
+    }
+
+    /** Write a range of characters (does not affect line-length tracking). */
+    public void chars(CharSequence s) {
+        buffer.append(s);
+    }
+
+    /** Clear the output buffer and layout state. */
+    public void clear() {
+        buffer.setLength(0);
+        currentLayout = LayoutMode.EXPANDED;
+        currentLineLength = 0;
+    }
+
+    /** The current output as a string. */
+    public String str() {
+        return buffer.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Layout hooks
+    // ------------------------------------------------------------------
+
+    /** CRTP hook: print a newline (context-aware). */
+    public void printNewline() {
+        if (currentLayout == LayoutMode.SINGLE_LINE) {
+            return; // No newlines in inline mode
+        }
+        oneChar('\n');
+        currentLineLength = 0;
+    }
+
+    /** CRTP hook: print indentation. */
+    public void printIndents(long depth) {
+        if (currentLayout == LayoutMode.SINGLE_LINE) {
+            return; // No indentation in inline mode
+        }
+        for (long i = 0; i < depth * options.getIndentSpaces(); i++) {
+            oneChar(' ');
+            currentLineLength++;
+        }
+    }
+
+    /** CRTP hook: print a space (context-aware). */
+    public void printSpace() {
+        oneChar(' ');
+        currentLineLength++;
+    }
+
+    // ------------------------------------------------------------------
+    // Layout state
+    // ------------------------------------------------------------------
+
+    /** Set the current layout mode. */
+    public void setLayoutMode(LayoutMode mode) {
+        this.currentLayout = mode;
+    }
+
+    /** Get the current layout mode. */
+    public LayoutMode getLayoutMode() {
+        return currentLayout;
+    }
+
+    // ------------------------------------------------------------------
+    // Line-length tracking
+    // ------------------------------------------------------------------
+
+    /** Track additional characters on the current line. */
+    public void trackLineLength(long chars) {
+        currentLineLength += chars;
+    }
+
+    /** Get the current line length. */
+    public long getLineLength() {
+        return currentLineLength;
+    }
+
+    /** Check if we should break to a new line in compact mode. */
+    public boolean shouldBreakLine(long upcomingLength) {
+        return (currentLineLength + upcomingLength) > options.getMaxTotalLineLength();
+    }
+
+    /** Get the options. */
+    public FracturedJsonOptions options() {
+        return options;
+    }
+
+    // ------------------------------------------------------------------
+    // Base formatter primitives
+    // ------------------------------------------------------------------
+
+    /** Write a comma. */
+    public void comma() {
+        oneChar(',');
+    }
+
+    /** Write {@code [}. */
+    public void startArray() {
+        oneChar('[');
+    }
+
+    /** Write {@code ]}. */
+    public void endArray() {
+        oneChar(']');
+    }
+
+    /** Write {@code {}. */
+    public void startObject() {
+        oneChar('{');
+    }
+
+    /** Write {@code }}. */
+    public void endObject() {
+        oneChar('}');
+    }
+
+    /** Write the atom {@code true}. */
+    public void trueAtom() {
+        chars("true");
+    }
+
+    /** Write the atom {@code false}. */
+    public void falseAtom() {
+        chars("false");
+    }
+
+    /** Write the atom {@code null}. */
+    public void nullAtom() {
+        chars("null");
+    }
+
+    /** Write a signed 64-bit integer. */
+    public void number(long x) {
+        chars(ToChars.toChars(x));
+    }
+
+    /** Write an unsigned 64-bit value (raw {@code long} bit pattern). */
+    public void numberUnsigned(long x) {
+        chars(Long.toUnsignedString(x));
+    }
+
+    /** Write a double. NaN and infinities are written as {@code NaN}/{@code Infinity}. */
+    public void number(double x) {
+        if (!Double.isFinite(x)) {
+            if (Double.isNaN(x)) {
+                chars("NaN");
+            } else {
+                if (x < 0) {
+                    oneChar('-');
+                }
+                chars("Infinity");
+            }
+            return;
+        }
+        chars(ToChars.toChars(x));
+    }
+
+    /**
+     * Write a key: the escaped, quoted string followed immediately by a colon.
+     */
+    public void key(String unescaped) {
+        string(unescaped);
+        oneChar(':');
+    }
+
+    /** Write an escaped, quoted string (does not affect line-length tracking). */
+    public void string(String unescaped) {
+        JsonFormatUtils.writeStringEscaped(buffer, unescaped);
+    }
+}
