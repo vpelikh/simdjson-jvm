@@ -537,6 +537,94 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         return jsonIter.peekAt(startPosition);
     }
 
+    /**
+     * Copy this value's raw source, consuming it without building a DOM or decoding scalars.
+     * Container boundaries are checked, but this is not a full JSON validation operation.
+     */
+    String rawJson(boolean containerStarted) {
+        if (!jsonIter.isAlive() || (jsonIter.error() != null && jsonIter.error() != ErrorCode.SUCCESS)) {
+            throw new SimdjsonError(jsonIter.error() == null
+                    ? ErrorCode.OUT_OF_ORDER_ITERATION : jsonIter.error());
+        }
+        if (startPosition < jsonIter.rootPosition() || startPosition >= jsonIter.endPosition()
+                || (!containerStarted && !isAtStart())) {
+            throw new SimdjsonError(ErrorCode.OUT_OF_ORDER_ITERATION);
+        }
+        long start = peekStart();
+        int first = ubyte(start);
+        int endPosition = startPosition + 1;
+        long end;
+        if (first == '[' || first == '{') {
+            // Walk structural indexes, not input bytes: braces inside strings are not tokens.
+            // A stack also rejects mismatched closers without parsing any scalar payloads.
+            byte[] closers = new byte[(int) Math.min(32, jsonIter.parser().maxDepth())];
+            int nesting = 0;
+            end = -1;
+            for (int pos = startPosition; pos < jsonIter.endPosition(); pos++) {
+                int c = ubyte(jsonIter.peekAt(pos));
+                if (c == '[' || c == '{') {
+                    if (depth + nesting > jsonIter.parser().maxDepth()) {
+                        throw new SimdjsonError(ErrorCode.DEPTH_ERROR);
+                    }
+                    if (nesting == closers.length) {
+                        closers = java.util.Arrays.copyOf(closers, Math.max(1, nesting * 2));
+                    }
+                    closers[nesting++] = (byte) (c == '[' ? ']' : '}');
+                } else if (c == ']' || c == '}') {
+                    if (nesting == 0 || closers[--nesting] != c) {
+                        throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+                    }
+                    if (nesting == 0) {
+                        endPosition = pos + 1;
+                        end = jsonIter.peekAt(pos) + 1;
+                        break;
+                    }
+                }
+            }
+            if (end < 0) {
+                throw new SimdjsonError(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT);
+            }
+        } else {
+            if (type() == JsonType.UNKNOWN) {
+                throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+            }
+            long limit = start + (isRootValue() ? peekRootLength() : peekStartLength());
+            end = start;
+            if (first == '"') {
+                boolean escaped = false;
+                for (end = start + 1; end < limit; end++) {
+                    int c = ubyte(end);
+                    if (c == '"' && !escaped) {
+                        end++;
+                        break;
+                    }
+                    escaped = c == '\\' && !escaped;
+                }
+            } else {
+                while (end < limit) {
+                    int c = ubyte(end);
+                    // Stream separators may have been removed from the structural index.
+                    if (c == ' ' || c == '\t' || c == '\r' || c == '\n'
+                            || c == ',' || c == 0x1e || c == ']' || c == '}') {
+                        break;
+                    }
+                    end++;
+                }
+            }
+        }
+        if (jsonIter.position() > endPosition) {
+            throw new SimdjsonError(ErrorCode.OUT_OF_ORDER_ITERATION);
+        }
+        if (isRootValue() && !jsonIter.streaming() && endPosition != jsonIter.endPosition()) {
+            throw new SimdjsonError(ErrorCode.TRAILING_CONTENT);
+        }
+        byte[] bytes = new byte[Math.toIntExact(end - start)];
+        MemorySegment.copy(jsonIter.buf(), BYTE, start, bytes, 0, bytes.length);
+        jsonIter.setPosition(endPosition);
+        jsonIter.ascendTo(depth - 1);
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     /** The maximum length of the root token at this value's start. */
     long peekRootLength() {
         return jsonIter.peekRootLength(startPosition);

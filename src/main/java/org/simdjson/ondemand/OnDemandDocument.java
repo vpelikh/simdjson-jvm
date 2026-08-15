@@ -18,6 +18,18 @@ import java.util.Iterator;
  */
 public final class OnDemandDocument {
 
+    /**
+     * Return the complete raw JSON source of this document and consume it (trimmed).
+     *
+     * <p>Mirrors the C++ free function {@code simdjson::to_json_string(document)}: {@link #rawJson()}
+     * followed by {@code trim}.
+     *
+     * @return the trimmed raw JSON text
+     */
+    public String toJsonString() {
+        return org.simdjson.internal.JsonFormatUtils.trim(rawJson());
+    }
+
     private JsonIterator iter;
 
     /**

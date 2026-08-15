@@ -2,6 +2,7 @@ package org.simdjson.ondemand;
 
 import org.simdjson.ErrorCode;
 import org.simdjson.SimdjsonError;
+import org.simdjson.internal.JsonFormatUtils;
 import org.simdjson.internal.JsonPointerUtil;
 
 import java.lang.foreign.MemorySegment;
@@ -27,6 +28,43 @@ public record OnDemandValue(ValueIterator iter) {
      */
     public static OnDemandValue invalid() {
         return new OnDemandValue(null);
+    }
+
+    /**
+     * Return this value's raw JSON source (a view into the input) and consume it.
+     *
+     * <p>Port of the C++ {@code ondemand::value::raw_json()}: arrays and objects return their
+     * whole raw source, every other value returns its raw token. Original interior whitespace,
+     * escapes and number spelling are preserved; only enclosing JSON whitespace is not
+     * necessarily removed (callers trim). This lazy operation checks container boundaries but
+     * does not validate scalar contents or container grammar.
+     *
+     * @return the raw JSON text, copied independently of the parser's input buffer
+     */
+    public String rawJson() {
+        JsonType t = type();
+        switch (t) {
+            case ARRAY:
+                return getArray().rawJson();
+            case OBJECT:
+                return getObject().rawJson();
+            default:
+                // C++ value::raw_json() returns raw_json_token() for scalars, a non-consuming
+                // peek (iter.peek_start()), unlike the consuming array/object branches.
+                return rawJsonToken();
+        }
+    }
+
+    /**
+     * Return the complete raw JSON source of this value and consume it (trimmed).
+     *
+     * <p>Mirrors the C++ free function {@code simdjson::to_json_string(value)}: {@link #rawJson()}
+     * followed by {@code trim}.
+     *
+     * @return the trimmed raw JSON text
+     */
+    public String toJsonString() {
+        return JsonFormatUtils.trim(rawJson());
     }
 
     private ValueIterator iterOrThrow() {

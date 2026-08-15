@@ -542,4 +542,49 @@ public final class DomElement implements Comparable<DomElement> {
     public Document document() {
         return tape == null ? null : tape.doc();
     }
+
+    /**
+     * Serialize this element to a compact (minified) JSON string.
+     *
+     * <p>Port of the C++ {@code simdjson::internal::string_builder<mini_formatter>}
+     * ({@code dom/serialization-inl.h}): the DOM tape entries are re-serialized back to their
+     * JSON text form, walking the tape iteratively with an explicit depth stack (the
+     * {@code is_object[]} stack and {@code MAX_DEPTH = 16} recursion guard). The result is valid
+     * JSON that, when re-parsed, yields an equivalent DOM.
+     *
+     * @return the JSON text of this element
+     * @throws SimdjsonError if this element is invalid (has no backing tape)
+     */
+    public String toJsonString() {
+        if (tape == null) {
+            throw new SimdjsonError(ErrorCode.UNEXPECTED_ERROR);
+        }
+        return DomSerializer.toJsonString(this);
+    }
+
+    /**
+     * Alias for {@link #toJsonString()} matching the C++ {@code minify} free function name.
+     *
+     * @return the compact JSON text of this element
+     */
+    public String minify() {
+        return toJsonString();
+    }
+
+    /**
+     * Pretty-print this element with indentation.
+     *
+     * <p>Port of the C++ free function {@code simdjson::prettify(element)}, which uses
+     * {@code internal::string_builder<pretty_formatter>} (newline after each value and four
+     * spaces per nesting level).
+     *
+     * @return the indented JSON text
+     * @throws SimdjsonError if this element is invalid (has no backing tape)
+     */
+    public String prettify() {
+        if (tape == null) {
+            throw new SimdjsonError(ErrorCode.UNEXPECTED_ERROR);
+        }
+        return DomSerializer.prettify(this);
+    }
 }

@@ -16,7 +16,34 @@ import java.util.Iterator;
  */
 public final class OnDemandObject implements Iterable<OnDemandField> {
 
+    /**
+     * Return this object's complete raw JSON source and consume it (including the trailing
+     * {@code }}). Port of the C++ {@code ondemand::object::raw_json()}.
+     *
+     * @return the raw JSON text, copied independently of the parser's input buffer
+     */
+    public String rawJson() {
+        return iterOrThrow().rawJson(true);
+    }
+
+    /**
+     * Return the complete raw JSON source of this object and consume it (trimmed).
+     *
+     * @return the trimmed raw JSON text
+     */
+    public String toJsonString() {
+        return org.simdjson.internal.JsonFormatUtils.trim(rawJson());
+    }
+
     private final ValueIterator iter;
+
+    /**
+     * A snapshot of an on-demand object's scanning position, returned by
+     * {@link #getCurrentPosition()}. Port of the C++ {@code object_position}: it holds the token
+     * position and depth so that a missed optional field can be recovered with
+     * {@link #revertPosition(ObjectPosition)} instead of a full {@link #countFields() reset}.
+     */
+    public record ObjectPosition(int position, int depth) {}
 
     /**
      * Create a new invalid object.

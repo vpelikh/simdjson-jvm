@@ -18,6 +18,25 @@ import java.util.Iterator;
  */
 public final class OnDemandArray implements Iterable<OnDemandValue> {
 
+    /**
+     * Return this array's complete raw JSON source and consume it (including the trailing
+     * {@code ]}). Port of the C++ {@code ondemand::array::raw_json()}.
+     *
+     * @return the raw JSON text, copied independently of the parser's input buffer
+     */
+    public String rawJson() {
+        return iterOrThrow().rawJson(true);
+    }
+
+    /**
+     * Return the complete raw JSON source of this array and consume it (trimmed).
+     *
+     * @return the trimmed raw JSON text
+     */
+    public String toJsonString() {
+        return org.simdjson.internal.JsonFormatUtils.trim(rawJson());
+    }
+
     private final ValueIterator iter;
 
     /**
