@@ -215,6 +215,81 @@ public record OnDemandValue(ValueIterator iter) {
     }
 
     /**
+     * This value as a 16-bit unsigned integer.
+     *
+     * @return the value
+     * @throws SimdjsonError with {@link ErrorCode#NUMBER_OUT_OF_RANGE} if it does not fit
+     */
+    public int getUint16() {
+        long v = getUint64();
+        if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (int) v;
+    }
+
+    /**
+     * This value as a 16-bit signed integer.
+     *
+     * @return the value
+     * @throws SimdjsonError with {@link ErrorCode#NUMBER_OUT_OF_RANGE} if it does not fit
+     */
+    public short getInt16() {
+        long v = getInt64();
+        if (v < Short.MIN_VALUE || v > Short.MAX_VALUE) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (short) v;
+    }
+
+    /**
+     * This value as an 8-bit unsigned integer.
+     *
+     * @return the value
+     * @throws SimdjsonError with {@link ErrorCode#NUMBER_OUT_OF_RANGE} if it does not fit
+     */
+    public int getUint8() {
+        long v = getUint64();
+        if (Long.compareUnsigned(v, 0xFFL) > 0) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (int) v;
+    }
+
+    /**
+     * This value as an 8-bit signed integer.
+     *
+     * @return the value
+     * @throws SimdjsonError with {@link ErrorCode#NUMBER_OUT_OF_RANGE} if it does not fit
+     */
+    public byte getInt8() {
+        long v = getInt64();
+        if (v < Byte.MIN_VALUE || v > Byte.MAX_VALUE) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (byte) v;
+    }
+
+    /**
+     * This value as a {@code float} (binary32). Java has no direct binary32 decimal parser, so
+     * (unlike the C++ {@code value::get_float()}, which rounds decimal to binary32 in one step)
+     * this parses the number as binary64 and narrows once. The two agree except for a vanishingly
+     * rare double-rounding window near a binary32 midpoint.
+     *
+     * @return the value
+     */
+    public float getFloat() {
+        return (float) getDouble();
+    }
+
+    /**
+     * This value as a {@code float}.
+     */
+    public float getFloat32() {
+        return getFloat();
+    }
+
+    /**
      * This value as a double.
      */
     public double getDouble() {
@@ -226,6 +301,14 @@ public record OnDemandValue(ValueIterator iter) {
      */
     public double getDoubleInString() {
         return iterOrThrow().getDoubleInString();
+    }
+
+    /**
+     * This value (inside a string, e.g. {@code "1.5"}) as a {@code float}. Parses as binary64 and
+     * narrows once (see {@link #getFloat()}).
+     */
+    public float getFloatInString() {
+        return (float) getDoubleInString();
     }
 
     /**

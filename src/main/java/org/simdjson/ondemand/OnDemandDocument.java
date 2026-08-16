@@ -160,6 +160,65 @@ public final class OnDemandDocument {
     }
 
     /**
+     * The document as a 16-bit unsigned integer.
+     */
+    public int getUint16() {
+        long v = getUint64();
+        if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (int) v;
+    }
+
+    /**
+     * The document as a 16-bit signed integer.
+     */
+    public short getInt16() {
+        long v = getInt64();
+        if (v < Short.MIN_VALUE || v > Short.MAX_VALUE) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (short) v;
+    }
+
+    /**
+     * The document as an 8-bit unsigned integer.
+     */
+    public int getUint8() {
+        long v = getUint64();
+        if (Long.compareUnsigned(v, 0xFFL) > 0) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (int) v;
+    }
+
+    /**
+     * The document as an 8-bit signed integer.
+     */
+    public byte getInt8() {
+        long v = getInt64();
+        if (v < Byte.MIN_VALUE || v > Byte.MAX_VALUE) {
+            throw new SimdjsonError(ErrorCode.NUMBER_OUT_OF_RANGE);
+        }
+        return (byte) v;
+    }
+
+    /**
+     * The document as a {@code float} (binary32); parses as binary64 and narrows once (Java has no
+     * direct binary32 decimal parser).
+     */
+    public float getFloat() {
+        return (float) getDouble();
+    }
+
+    /**
+     * The document as a {@code float}.
+     */
+    public float getFloat32() {
+        return getFloat();
+    }
+
+    /**
      * The document as a double.
      */
     public double getDouble() {
@@ -186,6 +245,14 @@ public final class OnDemandDocument {
      */
     public double getDoubleInString() {
         return getRootValueIterator().getRootDoubleInString(true);
+    }
+
+    /**
+     * The document (a string containing a number) as a {@code float}; parses as binary64 and
+     * narrows once.
+     */
+    public float getFloatInString() {
+        return (float) getDoubleInString();
     }
 
     /**

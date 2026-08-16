@@ -161,10 +161,25 @@ public final class StdDeserializer {
     }
 
     /**
+     * A {@code Deserializer} for a {@code byte} (a range-checked 8-bit read). Values that do not
+     * fit yield {@link ErrorCode#NUMBER_OUT_OF_RANGE}, matching the C++ narrow-integer getters.
+     */
+    public static Deserializer<Byte> forByte() {
+        return OnDemandValue::getInt8;
+    }
+
+    /**
+     * A {@code Deserializer} for a {@code short} (a range-checked 16-bit read).
+     */
+    public static Deserializer<Short> forShort() {
+        return OnDemandValue::getInt16;
+    }
+
+    /**
      * A {@code Deserializer} for a {@code float}.
      */
     public static Deserializer<Float> forFloat() {
-        return v -> (float) v.getDouble();
+        return OnDemandValue::getFloat;
     }
 
     /**
@@ -694,6 +709,12 @@ public final class StdDeserializer {
         }
         if (type == long.class || type == Long.class) {
             return forLong();
+        }
+        if (type == byte.class || type == Byte.class) {
+            return forByte();
+        }
+        if (type == short.class || type == Short.class) {
+            return forShort();
         }
         if (type == float.class || type == Float.class) {
             return forFloat();

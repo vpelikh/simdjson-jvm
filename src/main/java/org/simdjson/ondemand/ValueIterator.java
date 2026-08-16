@@ -976,4 +976,23 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         moveAtContainerStart();
         return startedObject();
     }
+
+    /**
+     * Move the live iterator directly to the given position and depth, without validating against
+     * per-depth container-start bookkeeping. Port of {@code value_iterator::reenter_at}, used to
+     * restore a snapshot captured by {@code get_current_position()} (a mid-container position that
+     * is not necessarily a container's own start).
+     */
+    void reenterAt(int position, int newDepth) {
+        jsonIter.setDepth(newDepth);
+        jsonIter.setPosition(position);
+    }
+
+    /**
+     * The underlying iterator's live depth (as opposed to this value's own depth). Port of
+     * {@code json_iterator::depth()}; used by {@code object::get_current_position()}.
+     */
+    int liveDepth() {
+        return jsonIter.depth();
+    }
 }
