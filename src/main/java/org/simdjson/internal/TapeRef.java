@@ -159,6 +159,75 @@ public record TapeRef(Document doc, long jsonIndex) {
         return (int) tapeValue();
     }
 
+    private static boolean isExactNumeric(TapeRef ref) {
+        return ref.isInt64() || ref.isUint64() || ref.isDouble();
+    }
+
+    /**
+     * The index of the element boundary preceding this reference within the array whose opening
+     * tag is at {@code arrayStart}, or {@code arrayStart} itself.
+     *
+     * <p>Port of {@code tape_ref::before_element}: walks backward over the tape to the start of the
+     * previous sibling, resolving the numeric-payload ambiguity (an 8-byte number payload may have
+     * any bit pattern, including a valid type tag) by pairing the payload and its header.
+     *
+     * @param arrayStart the tape index of the enclosing array's {@code [} entry
+     * @return the tape index of the preceding element, or {@code arrayStart} if none
+     */
+    public long beforeElement(long arrayStart) {
+        TapeRef previous = new TapeRef(doc, jsonIndex - 1);
+        if (previous.jsonIndex == arrayStart) {
+            return arrayStart;
+        }
+        // An exact numeric marker cannot end an element unless it is itself the payload of a
+        // number; in that case its header is immediately before it.
+        if (isExactNumeric(previous)) {
+            return previous.jsonIndex - 1;
+        }
+        TapeRef probe = new TapeRef(doc, previous.jsonIndex - 1);
+
+        TapeType type = previous.tapeRefType();
+        if (type == TapeType.END_ARRAY || type == TapeType.END_OBJECT) {
+            long start = previous.matchingBraceIndex();
+            if (start > arrayStart && start < previous.jsonIndex) {
+                TapeRef opening = new TapeRef(doc, start);
+                TapeType expected = type == TapeType.END_ARRAY ? TapeType.START_ARRAY : TapeType.START_OBJECT;
+                if (opening.tapeRefType() == expected
+                        && opening.matchingBraceIndex() == previous.jsonIndex + 1) {
+                    TapeRef beforeOpening = new TapeRef(doc, start - 1);
+                    while (isExactNumeric(beforeOpening) && isExactNumeric(probe)) {
+                        beforeOpening = new TapeRef(doc, beforeOpening.jsonIndex - 1);
+                        probe = new TapeRef(doc, probe.jsonIndex - 1);
+                    }
+                    if (!isExactNumeric(beforeOpening)
+                            && (start - beforeOpening.jsonIndex) % 2 == 1) {
+                        return start;
+                    }
+                }
+            }
+        }
+
+        // Numeric payloads can have ANY bit pattern, including another type's tag. A run of exact
+        // numeric markers starts with a header, then alternates between payload and header. An odd
+        // run before this word makes it a payload.
+        while (isExactNumeric(probe)) {
+            probe = new TapeRef(doc, probe.jsonIndex - 1);
+        }
+        if ((previous.jsonIndex - probe.jsonIndex) % 2 == 0) {
+            return previous.jsonIndex - 1;
+        }
+
+        // Once distinguished from numeric payloads, closing container tags link directly back to
+        // their opening tags.
+        switch (previous.tapeRefType()) {
+            case END_ARRAY:
+            case END_OBJECT:
+                return previous.matchingBraceIndex();
+            default:
+                return previous.jsonIndex;
+        }
+    }
+
     /**
      * The saturated element count stored in the upper 24 bits of a start-container entry.
      */

@@ -58,6 +58,29 @@ public final class DomArray implements Iterable<DomElement> {
     }
 
     /**
+     * An iterator that visits the array's immediate elements in reverse order, allocation-free.
+     *
+     * <p>Port of {@code array::rbegin()} / {@code array::rend()} and
+     * {@code array::reverse_iterator}. Increments are amortized O(1) over a complete traversal.
+     *
+     * @return an iterator over the array's child elements, last to first
+     */
+    public Iterator<DomElement> reverseIterator() {
+        long arrayStart = tape.jsonIndex();
+        TapeRef endTape = new TapeRef(tape.doc(), tape.matchingBraceIndex() - 1);
+        return new ReverseArrayIterator(tape.doc(), endTape.beforeElement(arrayStart), arrayStart);
+    }
+
+    /**
+     * A view of this array's elements in reverse order, suitable for a for-each loop.
+     *
+     * @return an {@link Iterable} visiting the child elements last to first
+     */
+    public Iterable<DomElement> reversed() {
+        return this::reverseIterator;
+    }
+
+    /**
      * The number of immediate children in this array.
      *
      * <p>This is a saturated value with a maximum of {@code 0xFFFFFF}: if the value is
@@ -285,6 +308,45 @@ public final class DomArray implements Iterable<DomElement> {
             TapeRef ref = new TapeRef(doc, index);
             DomElement current = new DomElement(ref);
             index = ref.afterElement();
+            return current;
+        }
+
+        @Override
+        public void remove() {
+            throw new UnsupportedOperationException("remove");
+        }
+    }
+
+    /**
+     * Reverse iterator over an array's immediate child elements. Port of
+     * {@code array::reverse_iterator}: it stores the array's start index and the current element's
+     * start index, and walks backwards with {@link TapeRef#beforeElement(long)}.
+     */
+    static final class ReverseArrayIterator implements Iterator<DomElement> {
+
+        private final Document doc;
+        private long index; // start index of the element to return next (= arrayStart at rend())
+        private final long arrayStart;
+
+        ReverseArrayIterator(Document doc, long index, long arrayStart) {
+            this.doc = doc;
+            this.index = index;
+            this.arrayStart = arrayStart;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return index != arrayStart;
+        }
+
+        @Override
+        public DomElement next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            TapeRef ref = new TapeRef(doc, index);
+            DomElement current = new DomElement(ref);
+            index = ref.beforeElement(arrayStart);
             return current;
         }
 
