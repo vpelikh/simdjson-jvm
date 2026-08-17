@@ -86,6 +86,82 @@ public final class JsonPathUtil {
     }
 
     /**
+     * Validate a complete JSONPath expression without walking any value.
+     *
+     * <p>{@link #getNextKeyAndJsonPath} reports a malformed step by returning an empty key, but
+     * callers that walk lazily (wildcard expansion) only observe that error if a child is
+     * actually visited. This whole-path scan makes the failure eager: every bracket group must
+     * be terminated, and every bracket-quoted key must have a closing quote and {@code ]}.
+     *
+     * @param jsonPath the JSONPath expression
+     * @return {@code true} if the path is structurally well formed
+     */
+    public static boolean isValidJsonPath(String jsonPath) {
+        if (jsonPath == null || jsonPath.isEmpty()) {
+            return false;
+        }
+        int i = 0;
+        if (jsonPath.charAt(0) == '$') {
+            i = 1;
+        }
+        if (i >= jsonPath.length() || (jsonPath.charAt(i) != '.' && jsonPath.charAt(i) != '[')) {
+            return false;
+        }
+        while (i < jsonPath.length()) {
+            char c = jsonPath.charAt(i);
+            if (c == '.') {
+                i++;
+                // .* is a wildcard; otherwise a bare key/token up to the next . or [.
+                if (i < jsonPath.length() && jsonPath.charAt(i) == '*') {
+                    i++;
+                } else {
+                    int start = i;
+                    while (i < jsonPath.length() && jsonPath.charAt(i) != '.' && jsonPath.charAt(i) != '[') {
+                        i++;
+                    }
+                    if (i == start) {
+                        return false; // trailing '.' with no key
+                    }
+                }
+            } else if (c == '[') {
+                i++;
+                if (i < jsonPath.length() && (jsonPath.charAt(i) == '\'' || jsonPath.charAt(i) == '"')) {
+                    char quote = jsonPath.charAt(i);
+                    i++;
+                    int keyStart = i;
+                    while (i < jsonPath.length() && jsonPath.charAt(i) != quote) {
+                        i++;
+                    }
+                    if (i >= jsonPath.length() || i + 1 >= jsonPath.length()
+                            || jsonPath.charAt(i + 1) != ']') {
+                        return false; // unterminated bracket-quoted key
+                    }
+                    if (i == keyStart) {
+                        return false; // empty quoted key
+                    }
+                    i += 2;
+                } else {
+                    // [*] or [index] or [n] style: scan to the closing ']'.
+                    int start = i;
+                    while (i < jsonPath.length() && jsonPath.charAt(i) != ']') {
+                        i++;
+                    }
+                    if (i >= jsonPath.length()) {
+                        return false; // unmatched '['
+                    }
+                    if (i == start) {
+                        return false; // empty brackets
+                    }
+                    i++;
+                }
+            } else {
+                return false; // unexpected character between segments
+            }
+        }
+        return true;
+    }
+
+    /**
      * Port of {@code internal::get_next_key_and_json_path}. Parses the leading key segment
      * of a JSONPath.
      *

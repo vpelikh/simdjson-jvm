@@ -239,6 +239,11 @@ public final class DomObject implements Iterable<KeyValuePair> {
      */
     public List<DomElement> atPathWithWildcard(String jsonPath) {
         Objects.requireNonNull(jsonPath, "jsonPath");
+        // Validate the whole expression up front so an unterminated bracket-quoted key fails
+        // eagerly, rather than being silently skipped when a wildcard walk visits no child.
+        if (!JsonPathUtil.isValidJsonPath(jsonPath)) {
+            throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
+        }
         int i = 0;
         if (!jsonPath.isEmpty() && jsonPath.charAt(0) == '$') {
             i = 1;
