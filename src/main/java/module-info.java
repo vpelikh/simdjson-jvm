@@ -16,6 +16,7 @@ module org.simdjson {
     exports org.simdjson;
     exports org.simdjson.annotation;
     exports org.simdjson.builder;
+    exports org.simdjson.convert;
     exports org.simdjson.dom;
     exports org.simdjson.ondemand;
 }
