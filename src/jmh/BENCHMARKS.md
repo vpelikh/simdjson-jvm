@@ -1,0 +1,198 @@
+# simdjson-java benchmarks
+
+JMH benchmark suite for `simdjson-java`, ported from the C++ `c++/benchmark/` layout.
+
+## Layout
+
+```
+src/benchSupport/java/org/simdjson/benchmark/
+  harness/        corpus loading, result diffing, generators  (port of json_benchmark/*.h)
+                  JsonStats = per-block structural stats       (port of benchmarker.h)
+  perfdiff/       regression detector                         (port of dom/perfdiff.cpp)
+  baseline/       C++ same-hardware comparison
+  vector/         Vector API lane-width detection             (tuning support)
+  benchfeatures/  feature-file generator + cost report        (genfeaturejson.rb + benchfeatures.cpp)
+src/jmh/java/org/simdjson/benchmark/
+  dom/        ParseBenchmark            c++/benchmark/dom/parse.cpp
+              ParseStreamBenchmark      c++/benchmark/dom/parse_stream.cpp
+              Stage1Benchmark           c++/benchmark/dom/parse.cpp -s stage1
+              StreamFormatsBenchmark    c++/benchmark/bench_stream_formats.cpp
+  domapi/     DomApiBenchmark           c++/benchmark/bench_dom_api.cpp (serialize/minify/prettify,
+                                        numbers scan variants, twitter derivations, surrogate pairs)
+              ParseCallBenchmark        c++/benchmark/bench_parse_call.cpp
+              CorpusBenchmark           c++/benchmark/get_corpus_benchmark.cpp
+              (benchmarker.h json_stats is JsonStats + FeatureReport)
+  workload/   TopTweetBenchmark         c++/benchmark/top_tweet/
+              KostyaBenchmark           c++/benchmark/kostya/
+              DistinctUserIdBenchmark   c++/benchmark/distinct_user_id/
+              FindTweetBenchmark        c++/benchmark/find_tweet/
+              LargeRandomBenchmark      c++/benchmark/large_random/ + largerandom/
+              AmazonCellphonesBenchmark c++/benchmark/{large_,}amazon_cellphones/
+              PartialTweetsBenchmark    c++/benchmark/partial_tweets/
+              JsonToMsgpackBenchmark    c++/benchmark/json2msgpack/
+              AccessorPerformanceBenchmark c++/benchmark/accessor_performance/
+              FromBenchmark             c++/benchmark/from/
+              CarBuilderBenchmark       c++/benchmark/car_builder/
+  benchfeatures/
+              BenchFeaturesBenchmark    c++/benchmark/benchfeatures.cpp
+```
+
+Reference-only C++ files (the third-party comparison harnesses: `nlohmann_json`, `rapidjson`,
+`yyjson`, `sajson`, `boostjson` and their msgpack/SAX variants) are **not** ported, per the issue.
+
+## Benchmark data
+
+The corpus lives in the `simdjson-data` repository. `twitter.json`, `numbers.json`,
+`amazon_cellphones.ndjson` and `citm_catalog.json` already ship under `c++/jsonexamples`; the rest
+(`gsoc-2018.json`, `random.json`) are downloaded on demand:
+
+```bash
+./gradlew downloadBenchmarkData
+```
+
+Resolution order for a data file (`BenchmarkData`):
+1. `-DSIMDJSON_BENCHMARK_DATA_DIR=...` system property
+2. `SIMDJSON_BENCHMARK_DATA_DIR` environment variable
+3. `build/benchmark-data` (populated by the Gradle task)
+4. `c++/jsonexamples`
+
+All benchmark JVMs are launched with `-DSIMDJSON_BENCHMARK_DATA_DIR`, so the forked process finds
+the same corpus.
+
+## Running
+
+```bash
+# everything (defaults are short: 3 warmup + 3 measurement iterations of 1s)
+./gradlew jmh
+
+# a subset
+./gradlew jmh -Pjmh.include='ParseBenchmark'
+
+# longer run
+./gradlew jmh -Pjmh.warmupIterations=5 -Pjmh.iterations=5 -Pjmh.timeOnIteration=2s -Pjmh.fork=2
+
+# a specific benchmark method + parameters
+./gradlew jmh -Pjmh.include='FromBenchmark.run' -Pjmh.args='...'
+```
+
+Results are written to `build/results/jmh/results.json` (JSON format by default).
+
+The packaged suite is `build/libs/simdjson-java-jmh.jar`. It needs the vector module and native
+access (the JVM launcher ignores manifest `Add-Modules`):
+
+```bash
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -jar build/libs/simdjson-java-jmh.jar KostyaBenchmark -wi 2 -i 3 -f 1
+```
+
+Validate the benchmarks through their public interfaces (faster than a JMH run):
+
+```bash
+./gradlew benchTest    # DOM vs on-demand agreement, param wiring, stats, perfdiff, baseline tool
+```
+
+## Correctness-checking benchmarks
+
+Every workload benchmark validates its output against a reference implementation (usually the DOM
+API) before timing, using the port of `json_benchmark/diff_results.h`. An implementation that
+returns wrong results fails the benchmark instead of being reported as fast:
+
+```
+DiffResults.BenchmarkValidationException: result incorrect: ... reference: ...
+```
+
+## Performance regression detection (perfdiff / checkperf)
+
+Port of `c++/benchmark/dom/perfdiff.cpp` + `checkperf.cmake`. Compares two JMH result files and
+fails when a benchmark regresses by more than 5%:
+
+```bash
+# 1. produce reference results (e.g. on main/upstream)
+./gradlew jmh
+cp build/results/jmh/results.json build/results/jmh/results-upstream.json
+
+# 2. produce new results
+./gradlew jmh --rerun-tasks
+
+# 3. compare
+./gradlew perfRegression
+# or with explicit files / extra args:
+./gradlew perfRegression -Pperfdiff.args="build/results/jmh/results-upstream.json build/results/jmh/results.json"
+# exit code 0 = no regression, 1 = regression
+```
+
+The comparison logic is `RegressionReport`; the driver is `PerfDiff`. Both are also runnable
+directly from the benchmark jar.
+
+## Allocation diagnostics
+
+The suite ships a reproducible diagnostic for the largest finding: stage 1 allocates ~20-28x the
+input size because the `Simd8` Vector API wrapper constructs one object per operation.
+
+```bash
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -cp build/libs/simdjson-java-jmh.jar \
+     org.simdjson.benchmark.diagnostic.AllocationDiagnostics twitter.json 1000
+```
+
+It prints allocation per operation (raw `ByteVector` = 0 B/op, `Simd8` wrapper = 32 B/op) and
+compares a stage-1 classification chain: the wrapper costs ~49 ns/block and ~486 B/block, while a
+de-allocated raw-`ByteVector` version of the same kernel is ~10.6 ns/block (4.7x) at 0 B/block and
+produces bit-identical masks. The full de-allocation is a separate ~1000-LOC refactor.
+
+## Comparing against the C++ baseline
+
+The suite can compare against the C++ reference implementation on the same hardware. It ships a
+small C++ DOM-parse driver and a comparison tool:
+
+```bash
+# build + run the C++ baseline (singleheader; macOS SDK fallback handled)
+./gradlew cppBaseline
+
+# run the Java parse benchmark, then compare
+./gradlew jmh -Pjmh.include='ParseBenchmark.parse$'
+./gradlew compareToCpp
+```
+
+`compareToCpp` prints each file's C++ GB/s, Java GB/s and the Java/C++ ratio. On an Apple M-series
+host the port measured 0.07–0.20x the C++ baseline (twitter 0.08x, citm 0.09x, gsoc 0.10x,
+numbers 0.20x), which is the expected ballpark for a Vector API port versus hand-tuned C++.
+
+The driver is `src/jmh/cpp-baseline/bench.cpp`, the runner `run-baseline.sh`, and the comparison
+`org.simdjson.benchmark.baseline.CppBaselineComparison`.
+
+## Profiling
+
+```bash
+# Java Flight Recorder
+./gradlew jmhProfileJfr            # writes build/jfr/jmh-<pid>.jfr (one per JVM)
+# JMH's built-in profilers (GC, stack, perfasm where supported)
+./gradlew jmh -Pjmh.profilers=gc,stack
+```
+
+JMH propagates the host JVM options to the forked benchmark JVM, so a plain filename would be
+written by two JVMs at once and produce a corrupt recording. The task therefore uses `%p` (the JVM
+pid) in the filename: `jmhProfileJfr` leaves a valid recording per process in `build/jfr/`
+(inspect one with `jfr summary build/jfr/jmh-<pid>.jfr` or `jfr print`).
+
+`gc` is the profiler to use for the "no excessive GC pressure in hot paths" check.
+
+## Vector API lane width
+
+`org.simdjson.benchmark.vector.VectorWidth` reports the effective width:
+
+```bash
+java --add-modules=jdk.incubator.vector -cp build/libs/simdjson-java-jmh.jar \
+     org.simdjson.benchmark.vector.VectorWidth
+# vector width: preferred=128 bits (byte=128, short=128, int=128, float=128), requested=auto (JVM default)
+```
+
+The port uses `ByteVector.SPECIES_PREFERRED` throughout (`Simd8`), so the JVM picks the widest
+supported species. To compare widths, set `-Djdk.incubator.vector.VECTOR_BITS=128|256|512` in the
+benchmark JVM args and re-run `Stage1Benchmark` / `ParseBenchmark`:
+
+```bash
+./gradlew jmh -Pjmh.include='Stage1Benchmark' -Pjmh.args='-jvmArgs -Djdk.incubator.vector.VECTOR_BITS=256'
+```
+
+`VectorWidth.report()` is printed by the tests so each CI run records the width actually in use.

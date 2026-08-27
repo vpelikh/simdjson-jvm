@@ -1,5 +1,14 @@
+import java.net.URI
+import org.gradle.process.ExecOperations
+
+interface InjectedExecOps {
+    @get:javax.inject.Inject
+    val execOps: ExecOperations
+}
+
 plugins {
     id("java-library")
+    id("me.champeau.jmh") version "0.7.3"
 }
 
 java {
@@ -28,4 +37,286 @@ tasks.compileTestJava {
 tasks.test {
     jvmArgs("--add-modules=jdk.incubator.vector")
     useJUnitPlatform()
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark data
+// ---------------------------------------------------------------------------
+// The C++ toolchain gets its benchmark corpus from the simdjson-data repository
+// (see c++/jsonexamples/CMakeLists.txt). This port mirrors that: the files that
+// already ship with the port (twitter.json, citm_catalog.json,
+// amazon_cellphones.ndjson) are used in place, and the rest are downloaded on
+// demand into build/benchmark-data. Override the location with the
+// SIMDJSON_BENCHMARK_DATA_DIR environment variable or the
+// -Psimdjson.benchmark.dataDir property.
+val benchmarkDataVersion = "master"
+val benchmarkDataBaseUrl =
+    "https://raw.githubusercontent.com/simdjson/simdjson-data/$benchmarkDataVersion/jsonexamples"
+val benchmarkDataFiles = listOf(
+    "twitter.json",
+    "numbers.json",
+    "amazon_cellphones.ndjson",
+    "citm_catalog.json",
+    "gsoc-2018.json",
+    "random.json"
+)
+val benchmarkDataDir: File = providers.environmentVariable("SIMDJSON_BENCHMARK_DATA_DIR")
+    .orElse(providers.gradleProperty("simdjson.benchmark.dataDir"))
+    .map { file(it) }
+    .getOrElse(layout.buildDirectory.dir("benchmark-data").get().asFile)
+
+val downloadBenchmarkData = tasks.register("downloadBenchmarkData") {
+    description = "Downloads the simdjson benchmark corpus into the benchmark data directory."
+    group = "benchmark"
+    outputs.dir(benchmarkDataDir)
+    doLast {
+        benchmarkDataDir.mkdirs()
+        benchmarkDataFiles.forEach { name ->
+            val target = File(benchmarkDataDir, name)
+            if (target.exists() && target.length() > 0) {
+                logger.lifecycle("benchmark data: $name already present ($target)")
+                return@forEach
+            }
+            // Prefer files that already ship with the port.
+            val local = File(rootDir, "c++/jsonexamples/$name")
+            if (local.exists() && local.length() > 0) {
+                local.copyTo(target, overwrite = true)
+                logger.lifecycle("benchmark data: copied $name from c++/jsonexamples")
+                return@forEach
+            }
+            val url = "$benchmarkDataBaseUrl/$name"
+            logger.lifecycle("benchmark data: downloading $url")
+            URI(url).toURL().openStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            logger.lifecycle("benchmark data: wrote $target (${target.length()} bytes)")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JMH
+// ---------------------------------------------------------------------------
+jmh {
+    jmhVersion = "1.37"
+    // Validation-oriented defaults; override on the command line for real runs,
+    // e.g. ./gradlew jmh -Pjmh.iterations=5 -Pjmh.warmupIterations=5
+    warmupIterations = (project.findProperty("jmh.warmupIterations") as String?)?.toInt() ?: 3
+    iterations = (project.findProperty("jmh.iterations") as String?)?.toInt() ?: 3
+    fork = (project.findProperty("jmh.fork") as String?)?.toInt() ?: 1
+    timeOnIteration = (project.findProperty("jmh.timeOnIteration") as String?) ?: "1s"
+    resultFormat = (project.findProperty("jmh.resultFormat") as String?) ?: "JSON"
+    (project.findProperty("jmh.include") as String?)?.let { includes.set(listOf(it)) }
+    (project.findProperty("jmh.profilers") as String?)?.let { profilers.set(it.split(",")) }
+    jvmArgs.addAll(
+        listOf(
+            "--add-modules=jdk.incubator.vector",
+            "--enable-native-access=ALL-UNNAMED",
+            // Register the benchmark data location for the forked JVM as well.
+            "-DSIMDJSON_BENCHMARK_DATA_DIR=${benchmarkDataDir.absolutePath}"
+        )
+    )
+    jvmArgsAppend.addAll(listOf("-Djdk.attach.allowAttachSelf=true"))
+}
+
+// Make sure the corpus exists before any benchmark run.
+tasks.named("jmh") { dependsOn(downloadBenchmarkData) }
+tasks.named("jmhJar") { dependsOn(downloadBenchmarkData) }
+
+// The executable jar needs the vector module and native access; the JVM launcher ignores manifest
+// Add-Modules, so document the flags rather than pretending the jar is self-launching:
+//   java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+//        -jar build/libs/simdjson-java-jmh.jar <benchmark>
+
+
+// ---------------------------------------------------------------------------
+// Shared benchmark support source set
+// ---------------------------------------------------------------------------
+// The corpus loaders, result differ, generators and the perfdiff/vector helpers are used by both
+// the JMH benchmarks and the tests. They live in their own source set so the tests do not have to
+// depend on the JMH source set (the JMH plugin adds `test` to the `jmh` compile classpath, so a
+// test->jmh edge would create a task cycle).
+val benchSupport = sourceSets.create("benchSupport") {
+    compileClasspath += sourceSets["main"].output
+    runtimeClasspath += output + sourceSets["main"].output
+}
+
+dependencies {
+    "benchSupportImplementation"("org.openjdk.jmh:jmh-core:1.37")
+    // The JMH benchmarks build on the support classes.
+    jmhImplementation(files(benchSupport.output))
+    // The tests exercise both the support classes and the benchmark classes.
+    testImplementation(files(benchSupport.output))
+}
+
+tasks.named<JavaCompile>(benchSupport.compileJavaTaskName) {
+    options.compilerArgs.addAll(listOf("--add-modules=jdk.incubator.vector"))
+}
+
+// Benchmarks are validated through their public interfaces in their own source set, which depends
+// on the compiled JMH benchmarks. It is separate from `test` because the JMH plugin puts `test` on
+// the `jmh` compile classpath, so a test->jmh edge would create a task cycle.
+val benchTest = sourceSets.create("benchTest") {
+    compileClasspath += sourceSets["main"].output + benchSupport.output
+    runtimeClasspath += output + compileClasspath + sourceSets["main"].output + benchSupport.output
+}
+
+dependencies {
+    "benchTestImplementation"("org.junit.jupiter:junit-jupiter:6.1.2")
+    "benchTestRuntimeOnly"("org.junit.platform:junit-platform-launcher:6.1.2")
+    "benchTestImplementation"("org.openjdk.jmh:jmh-core:1.37")
+    "benchTestImplementation"("org.openjdk.jmh:jmh-generator-bytecode:1.37")
+}
+
+tasks.named<JavaCompile>(benchTest.compileJavaTaskName) {
+    dependsOn("jmhClasses")
+    classpath += files(sourceSets["jmh"].output)
+    options.compilerArgs.addAll(listOf("--add-modules=jdk.incubator.vector"))
+}
+
+val benchTestTask = tasks.register<Test>("benchTest") {
+    description = "Validates the JMH benchmarks through their public interfaces."
+    group = "verification"
+    testClassesDirs = benchTest.output.classesDirs
+    classpath = benchTest.runtimeClasspath + files(sourceSets["jmh"].output)
+    useJUnitPlatform()
+    jvmArgs("--add-modules=jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED")
+    dependsOn("jmhClasses", downloadBenchmarkData)
+    shouldRunAfter(tasks.named("test"))
+}
+
+// The benchmark sources reach into jdk.incubator.vector to report the effective lane width.
+tasks.withType<JavaCompile>().configureEach {
+    if (name.contains("Jmh", ignoreCase = true)) {
+        options.compilerArgs.addAll(listOf("--add-modules=jdk.incubator.vector"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Performance regression harness (port of benchmark/dom/perfdiff.cpp +
+// benchmark/dom/checkperf.cmake)
+// ---------------------------------------------------------------------------
+val perfRegression = tasks.register<JavaExec>("perfRegression") {
+    description = "Runs the JMH performance regression detector (perfdiff equivalent)."
+    group = "benchmark"
+    dependsOn("jmhJar")
+    classpath = files(tasks.named("jmhJar").map { it.outputs.files.singleFile })
+    mainClass.set("org.simdjson.benchmark.perfdiff.PerfDiff")
+    jvmArgs(
+        "--add-modules=jdk.incubator.vector",
+        "--enable-native-access=ALL-UNNAMED"
+    )
+    // Default to the perfdiff convention: compare build/results/jmh/results.json against
+    // build/results/jmh/results-upstream.json. Override with -Pperfdiff.args="a.json b.json".
+    val explicit = project.findProperty("perfdiff.args") as String?
+    val resultsDir = layout.buildDirectory.dir("results/jmh").get().asFile
+    args = if (explicit != null) {
+        explicit.split(" ")
+    } else {
+        listOf(
+            File(resultsDir, "results-upstream.json").absolutePath,
+            File(resultsDir, "results.json").absolutePath
+        )
+    }
+}
+
+// JFR profiling helper: profile the JMH suite (or a single benchmark).
+val jmhProfileJfr = tasks.register<JavaExec>("jmhProfileJfr") {
+    description = "Runs the JMH suite with Java Flight Recorder profiling enabled."
+    group = "benchmark"
+    dependsOn("jmhJar", downloadBenchmarkData)
+    classpath = files(tasks.named("jmhJar").map { it.outputs.files.singleFile })
+    mainClass.set("org.openjdk.jmh.Main")
+    val jfrDir = layout.buildDirectory.dir("jfr").get().asFile
+    // JFR cannot create the target directory itself, so materialise it before the JVM starts.
+    jfrDir.mkdirs()
+    jvmArgs(
+        "--add-modules=jdk.incubator.vector",
+        "--enable-native-access=ALL-UNNAMED",
+        // JMH propagates host JVM options to the forked benchmark JVM, so both would otherwise write
+        // to the same file and corrupt it. %p expands to each JVM's pid, giving one valid recording
+        // per process (the forked one is the interesting one).
+        "-XX:StartFlightRecording=filename=$jfrDir/jmh-%p.jfr,settings=profile,dumponexit=true",
+        "-Djdk.attach.allowAttachSelf=true"
+    )
+    args = (project.findProperty("jmh.args") as String?)?.split(" ")
+        ?: listOf("-wi", "2", "-i", "3", "-f", "1")
+}
+
+// ---------------------------------------------------------------------------
+// Vector API lane-width sweep (tuning: 128-bit vs 256-bit lanes)
+// ---------------------------------------------------------------------------
+// The JVM resolves ByteVector.SPECIES_PREFERRED once per process, so comparing widths requires one
+// JVM per width. This task runs the structural-indexing benchmark once per width and prints the
+// effective width plus the throughput, which is the "benchmark auto-selects best width" evidence.
+val vectorWidthSweep = tasks.register("vectorWidthSweep") {
+    description = "Runs the stage-1 benchmark at 128/256/512-bit vector widths and reports them."
+    group = "benchmark"
+    dependsOn("jmhJar", downloadBenchmarkData)
+    val widths = (project.findProperty("vector.widths") as String?)?.split(",")
+        ?: listOf("128", "256", "512")
+    val benchmark = (project.findProperty("vector.benchmark") as String?) ?: "Stage1Benchmark"
+    val jar = tasks.named("jmhJar").map { it.outputs.files.singleFile }
+    val javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        .map { it.metadata.installationPath.asFile.absolutePath + "/bin/java" }
+    val execOps = objects.newInstance(InjectedExecOps::class.java).execOps
+    doLast {
+        val java = javaHome.get()
+        widths.forEach { width ->
+            logger.lifecycle("=== vector width $width bits ===")
+            val jfrDir = layout.buildDirectory.dir("vector-width").get().asFile
+            jfrDir.mkdirs()
+            execOps.exec {
+                commandLine(
+                    java,
+                    "-Djdk.incubator.vector.VECTOR_BITS=$width",
+                    "--add-modules=jdk.incubator.vector",
+                    "--enable-native-access=ALL-UNNAMED",
+                    "-DSIMDJSON_BENCHMARK_DATA_DIR=${benchmarkDataDir.absolutePath}",
+                    "-cp", jar.get().absolutePath,
+                    "org.openjdk.jmh.Main",
+                    benchmark,
+                    "-wi", (project.findProperty("jmh.warmupIterations") ?: "2").toString(),
+                    "-i", (project.findProperty("jmh.iterations") ?: "2").toString(),
+                    "-f", "1",
+                    "-r", (project.findProperty("jmh.timeOnIteration") ?: "500ms").toString(),
+                    "-rf", "json",
+                    "-rff", "$jfrDir/vector-$width.json"
+                )
+            }
+        }
+        logger.lifecycle("vector width sweep results written to "
+            + layout.buildDirectory.dir("vector-width").get().asFile)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C++ baseline comparison (compare against the C++ reference on the same hardware)
+// ---------------------------------------------------------------------------
+// Builds and runs the small C++ simdjson DOM-parse driver that ships in
+// src/jmh/cpp-baseline/, then compares its throughput with the JMH ParseBenchmark results.
+val cppBaseline = tasks.register<Exec>("cppBaseline") {
+    description = "Builds and runs the C++ simdjson DOM-parse baseline over the corpus."
+    group = "benchmark"
+    dependsOn(downloadBenchmarkData)
+    val out = layout.buildDirectory.file("results/jmh/cpp-baseline.txt")
+    val script = layout.projectDirectory.file("src/jmh/cpp-baseline/run-baseline.sh").asFile
+    val iterations = (project.findProperty("cppBaseline.iterations") ?: "2000").toString()
+    outputs.file(out)
+    commandLine("bash", script.absolutePath, out.get().asFile.absolutePath, iterations)
+}
+
+val compareToCpp = tasks.register<JavaExec>("compareToCpp") {
+    description = "Compares JMH ParseBenchmark results against the C++ baseline (same hardware)."
+    group = "benchmark"
+    dependsOn(cppBaseline, "jmhJar")
+    classpath = files(tasks.named("jmhJar").map { it.outputs.files.singleFile })
+    mainClass.set("org.simdjson.benchmark.baseline.CppBaselineComparison")
+    jvmArgs("--add-modules=jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED")
+    val resultsDir = layout.buildDirectory.dir("results/jmh").get().asFile
+    args(
+        File(resultsDir, "cpp-baseline.txt").absolutePath,
+        File(resultsDir, "results.json").absolutePath,
+        benchmarkDataDir.absolutePath
+    )
 }
