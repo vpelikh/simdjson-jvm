@@ -30,6 +30,9 @@ public final class JsonStructuralIndexer {
     private final Utf8Lookup4 checker = new Utf8Lookup4();
     private final BitIndexer indexer;
 
+    /** A single reusable block, reloaded in place for every 64-byte step (see {@link #step}). */
+    private final Simd8x64 in = Simd8x64.allocate();
+
     /** The previous block's structural bitmask (output from the last {@link #next}). */
     private long prevStructurals;
 
@@ -97,7 +100,9 @@ public final class JsonStructuralIndexer {
      * Scan one 64-byte block. Mirrors {@code step<64>}.
      */
     private void step(MemorySegment block, BufBlockReader reader) {
-        Simd8x64 in = Simd8x64.load(block, 0);
+        // Reuse one block for the whole run: allocating the chunk array per 64-byte block
+        // defeats the JIT's escape analysis and slows the surrounding scalar kernels.
+        in.loadInto(block, 0);
         JsonBlock theBlock = scanner.next(in);
         next(in, theBlock, reader.blockIndex());
         reader.advance();

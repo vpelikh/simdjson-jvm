@@ -123,6 +123,13 @@ jmh {
 tasks.named("jmh") { dependsOn(downloadBenchmarkData) }
 tasks.named("jmhJar") { dependsOn(downloadBenchmarkData) }
 
+// JMH's bytecode generator reflects over the compiled test/jmh classes. Those reach into
+// jdk.incubator.vector (ByteVector appears in the stage-1 helper and allocation-test signatures),
+// so the generator JVM must resolve that module or it fails with NoClassDefFoundError.
+tasks.named<me.champeau.jmh.JmhBytecodeGeneratorTask>("jmhRunBytecodeGenerator") {
+    jvmArgs.add("--add-modules=jdk.incubator.vector")
+}
+
 // The executable jar needs the vector module and native access; the JVM launcher ignores manifest
 // Add-Modules, so document the flags rather than pretending the jar is self-launching:
 //   java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \

@@ -65,14 +65,14 @@ public record JsonCharacterBlock(long whitespace, long op) {
         long whitespaceMask = 0;
         long opMask = 0;
         for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
-            Simd8 chunk = in.chunk(i);
-            Simd8 wsLookup = chunk.lookup16(WS_TABLE_VEC);
-            Simd8 opLookup = chunk.lookup16(OP_TABLE_VEC);
-            Simd8 curlified = chunk.or(Simd8.SPLAT_0x20);
+            ByteVector chunk = in.chunk(i);
+            ByteVector wsLookup = Simd8.lookup16(WS_TABLE_VEC, chunk);
+            ByteVector opLookup = Simd8.lookup16(OP_TABLE_VEC, chunk);
+            ByteVector curlified = Simd8.or(chunk, Simd8.SPLAT_0x20);
             // whitespace: wsLookup lane == original byte
-            long wsChunkMask = wsLookup.eqToBitmask(chunk);
+            long wsChunkMask = Simd8.eqToBitmask(wsLookup, chunk);
             // op: curlified lane == opLookup lane
-            long opChunkMask = curlified.eqToBitmask(opLookup);
+            long opChunkMask = Simd8.eqToBitmask(curlified, opLookup);
             whitespaceMask |= wsChunkMask << (long) i * Simd8.SIZE;
             opMask |= opChunkMask << (long) i * Simd8.SIZE;
         }
@@ -95,12 +95,12 @@ public record JsonCharacterBlock(long whitespace, long op) {
         long whitespaceMask = 0;
         long opMask = 0;
         for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
-            Simd8 chunk = in.chunk(i);
+            ByteVector chunk = in.chunk(i);
             // operator: index = (byte + 3) >>> 4 (wrapping byte add, then high-nibble lookup)
             // (arm64 vqtbl1q_u8(op_table, vshrq_n_u8(vaddq_u8(byte, 3), 4))), then op_table[idx]==byte.
-            Simd8 index = chunk.wrappingAdd(Simd8.SPLAT_3);
-            Simd8 opLookup = index.lookup16HighNibble(ARM64_OP_TABLE_VEC);
-            long opChunkMask = opLookup.eqToBitmask(chunk);
+            ByteVector index = Simd8.wrappingAdd(chunk, Simd8.SPLAT_3);
+            ByteVector opLookup = Simd8.lookup16HighNibble(ARM64_OP_TABLE_VEC, index);
+            long opChunkMask = Simd8.eqToBitmask(opLookup, chunk);
             // whitespace: arm64 vqtbx1q_u8(eq(byte,' '), ws_table, byte): uses ws_table[byte&0xf] for
             // byte<16 and (byte==' ') otherwise. ws_table has 0xff at indices 9 (\t), 10 (\n), 13 (\r),
             // so the resulting whitespace set is {space, \t, \n, \r} -- identical to the haswell kernel.
@@ -112,9 +112,9 @@ public record JsonCharacterBlock(long whitespace, long op) {
     }
 
     /** Compute one chunk's whitespace bitmask using the westmere/haswell table (== arm64 set). */
-    private static long classifyHaswellWhitespaceChunk(Simd8 chunk) {
-        Simd8 wsLookup = chunk.lookup16(WS_TABLE_VEC);
-        return wsLookup.eqToBitmask(chunk);
+    private static long classifyHaswellWhitespaceChunk(ByteVector chunk) {
+        ByteVector wsLookup = Simd8.lookup16(WS_TABLE_VEC, chunk);
+        return Simd8.eqToBitmask(wsLookup, chunk);
     }
 
     /**

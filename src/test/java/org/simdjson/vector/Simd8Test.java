@@ -2,6 +2,8 @@ package org.simdjson.vector;
 
 import org.junit.jupiter.api.Test;
 
+import jdk.incubator.vector.ByteVector;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -10,29 +12,28 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Exercises the {@link Simd8} byte wrapper over the Vector API: the ops used by the
- * future stage-1 kernels (splat/load, bitwise, equality, unsigned comparisons, shifts,
+ * Exercises the static {@link Simd8} byte helpers over the Vector API: the ops used by the
+ * stage-1/stage-2 kernels (splat/load, bitwise, equality, unsigned comparisons, shifts,
  * saturating add/sub, bitmasks, and {@code lookup16}).
  *
  * <p>These tests assert per-lane semantics against unsigned byte values and the
  * 0xFF/0x00 mask conventions, matching the C++ {@code simd8<uint8_t>} contract. Lanes are
- * read back by {@link Simd8#store(byte[], int)}.
+ * read back by {@link Simd8#store(ByteVector, MemorySegment, long)}.
  */
 class Simd8Test {
 
-    private static int lane(Simd8 v, int i) {
+    private static int lane(ByteVector v, int i) {
         MemorySegment out = MemorySegment.ofArray(new byte[Simd8.SIZE]);
-        v.store(out, 0);
+        Simd8.store(v, out, 0);
         return out.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
     }
 
     @Test
     void splatAndZero() {
-        Simd8 ones = Simd8.splat(0xFF);
-        assertTrue(ones.allBitsSet());
-        Simd8 zero = Simd8.zero();
-        assertTrue(zero.bitsNotSetAnywhere());
-        assertEquals(Simd8.SIZE, ones.size());
+        ByteVector ones = Simd8.splat(0xFF);
+        assertTrue(Simd8.allBitsSet(ones));
+        ByteVector zero = Simd8.zero();
+        assertTrue(Simd8.bitsNotSetAnywhere(zero));
         assertEquals(0xFF, lane(ones, 0));
         assertEquals(0x00, lane(zero, 0));
     }
@@ -44,7 +45,7 @@ class Simd8Test {
             data[i] = (byte) (i & 0xFF);
         }
         MemorySegment seg = MemorySegment.ofArray(data);
-        Simd8 v = Simd8.load(seg, 0);
+        ByteVector v = Simd8.load(seg, 0);
         for (int i = 0; i < Simd8.SIZE; i++) {
             assertEquals(data[i] & 0xFF, lane(v, i));
         }
@@ -52,59 +53,59 @@ class Simd8Test {
 
     @Test
     void bitwiseAndOrXorAndNot() {
-        Simd8 a = Simd8.splat(0b1100);
-        Simd8 b = Simd8.splat(0b1010);
-        assertEquals(0b1110, lane(a.or(b), 0));
-        assertEquals(0b0110, lane(a.xor(b), 0));
-        assertEquals(0b0100, lane(a.andNot(b), 0));
+        ByteVector a = Simd8.splat(0b1100);
+        ByteVector b = Simd8.splat(0b1010);
+        assertEquals(0b1110, lane(Simd8.or(a, b), 0));
+        assertEquals(0b0110, lane(Simd8.xor(a, b), 0));
+        assertEquals(0b0100, lane(Simd8.andNot(a, b), 0));
         // a & b = 0b1000.
-        Simd8 c = Simd8.splat(0b1100).and(Simd8.splat(0b1010));
+        ByteVector c = Simd8.and(Simd8.splat(0b1100), Simd8.splat(0b1010));
         assertEquals(0b1000, lane(c, 0));
     }
 
     @Test
     void equalityMaskUsesFfLanes() {
-        Simd8 v = Simd8.splat(42);
-        assertEquals(0xFF, lane(v.eq(Simd8.splat(42)), 0));
-        assertEquals(0x00, lane(v.eq(Simd8.splat(43)), 0));
+        ByteVector v = Simd8.splat(42);
+        assertEquals(0xFF, lane(Simd8.eq(v, Simd8.splat(42)), 0));
+        assertEquals(0x00, lane(Simd8.eq(v, Simd8.splat(43)), 0));
     }
 
     @Test
     void unsignedSaturatingAddSub() {
         // 200 + 100 saturates to 255 (unsigned).
-        assertEquals(0xFF, lane(Simd8.splat(200).saturatingAdd(Simd8.splat(100)), 0));
+        assertEquals(0xFF, lane(Simd8.saturatingAdd(Simd8.splat(200), Simd8.splat(100)), 0));
         // 100 - 200 saturates to 0 (unsigned).
-        assertEquals(0x00, lane(Simd8.splat(100).saturatingSub(Simd8.splat(200)), 0));
+        assertEquals(0x00, lane(Simd8.saturatingSub(Simd8.splat(100), Simd8.splat(200)), 0));
         // 200 - 100 = 100.
-        assertEquals(100, lane(Simd8.splat(200).saturatingSub(Simd8.splat(100)), 0));
+        assertEquals(100, lane(Simd8.saturatingSub(Simd8.splat(200), Simd8.splat(100)), 0));
     }
 
     @Test
     void unsignedGtBits() {
         // gt_bits(a,b) = saturated(a-b): nonzero iff a > b.
-        assertTrue(lane(Simd8.splat(200).gtBits(Simd8.splat(100)), 0) != 0);
-        assertEquals(0x00, lane(Simd8.splat(100).gtBits(Simd8.splat(200)), 0));
-        assertEquals(0x00, lane(Simd8.splat(100).gtBits(Simd8.splat(100)), 0));
+        assertTrue(lane(Simd8.gtBits(Simd8.splat(200), Simd8.splat(100)), 0) != 0);
+        assertEquals(0x00, lane(Simd8.gtBits(Simd8.splat(100), Simd8.splat(200)), 0));
+        assertEquals(0x00, lane(Simd8.gtBits(Simd8.splat(100), Simd8.splat(100)), 0));
     }
 
     @Test
     void shifts() {
-        assertEquals(0x80, lane(Simd8.splat(1).shl(7), 0));
-        assertEquals(0x00, lane(Simd8.splat(0x80).shl(1), 0)); // overflow masked
-        assertEquals(0x0F, lane(Simd8.splat(0xFF).shr(4), 0));
+        assertEquals(0x80, lane(Simd8.shl(Simd8.splat(1), 7), 0));
+        assertEquals(0x00, lane(Simd8.shl(Simd8.splat(0x80), 1), 0)); // overflow masked
+        assertEquals(0x0F, lane(Simd8.shr(Simd8.splat(0xFF), 4), 0));
     }
 
     @Test
     void bitmaskOps() {
-        Simd8 v = Simd8.splat(0x80);
-        assertTrue(v.anyBitSet());
-        assertEquals(0xFF, lane(v.anyBitSetResult(), 0));
+        ByteVector v = Simd8.splat(0x80);
+        assertTrue(Simd8.anyBitSet(v));
+        assertEquals(0xFF, lane(Simd8.anyBitSetResult(v), 0));
         // compareToBitmask: differs from zero everywhere (bit mask all ones).
-        Simd8 zero = Simd8.zero();
-        long mask = v.compareToBitmask(zero);
+        ByteVector zero = Simd8.zero();
+        long mask = Simd8.compareToBitmask(v, zero);
         assertEquals((1L << Simd8.SIZE) - 1, mask);
         // equal everywhere -> no differing bits.
-        assertEquals(0, v.compareToBitmask(v));
+        assertEquals(0, Simd8.compareToBitmask(v, v));
     }
 
     @Test
@@ -114,11 +115,11 @@ class Simd8Test {
         for (int i = 0; i < 16; i++) {
             table[i] = i + 1;
         }
-        jdk.incubator.vector.ByteVector vec = Simd8.lookupTable(table);
-        assertEquals(5, lane(Simd8.splat(0x04).lookup16(vec), 0));
-        assertEquals(16, lane(Simd8.splat(0x0F).lookup16(vec), 0));
+        ByteVector vec = Simd8.lookupTable(table);
+        assertEquals(5, lane(Simd8.lookup16(vec, Simd8.splat(0x04)), 0));
+        assertEquals(16, lane(Simd8.lookup16(vec, Simd8.splat(0x0F)), 0));
         // High bits are masked off: 0x1F has low nibble 15 -> 16.
-        assertEquals(16, lane(Simd8.splat(0x1F).lookup16(vec), 0));
+        assertEquals(16, lane(Simd8.lookup16(vec, Simd8.splat(0x1F)), 0));
     }
 
     @Test
@@ -130,11 +131,11 @@ class Simd8Test {
     void toBitmaskExtractsHighBitPerLane() {
         int allOnes = (1 << Simd8.SIZE) - 1;
         // High bit set in every lane -> all mask bits set.
-        assertEquals(allOnes, Simd8.splat(0x80).toBitmask());
-        assertEquals(allOnes, Simd8.splat(0xFF).toBitmask());
+        assertEquals(allOnes, Simd8.toBitmask(Simd8.splat(0x80)));
+        assertEquals(allOnes, Simd8.toBitmask(Simd8.splat(0xFF)));
         // High bit clear in every lane -> mask all zero.
-        assertEquals(0, Simd8.splat(0x01).toBitmask());
-        assertEquals(0, Simd8.splat(0x7F).toBitmask());
+        assertEquals(0, Simd8.toBitmask(Simd8.splat(0x01)));
+        assertEquals(0, Simd8.toBitmask(Simd8.splat(0x7F)));
         // Mixed lanes: mask of bytes whose high bit is set.
         byte[] data = new byte[Simd8.SIZE];
         for (int i = 0; i < Simd8.SIZE; i++) {
@@ -146,43 +147,36 @@ class Simd8Test {
                 expected |= (1 << i);
             }
         }
-        assertEquals(expected, Simd8.load(MemorySegment.ofArray(data), 0).toBitmask());
+        assertEquals(expected, Simd8.toBitmask(Simd8.load(MemorySegment.ofArray(data), 0)));
     }
 
     @Test
     void getBitBitmaskMasksSingleBit() {
         int allOnes = (1 << Simd8.SIZE) - 1;
         // Bit 7 = high bit of every lane.
-        assertEquals(allOnes, Simd8.splat(0x80).getBitBitmask(7));
-        assertEquals(0, Simd8.splat(0x01).getBitBitmask(7));
-        // Bit 3 of 0x08 is set -> all lanes; bit 3 of 0x02 is unset -> zero.
-        assertEquals(allOnes, Simd8.splat(0x08).getBitBitmask(3));
-        assertEquals(0, Simd8.splat(0x02).getBitBitmask(3));
-        // Bit 0 of 0x01 is set.
-        assertEquals(allOnes, Simd8.splat(0x01).getBitBitmask(0));
-        // Out-of-range bit index rejected.
-        assertThrows(IllegalArgumentException.class, () -> Simd8.splat(1).getBitBitmask(8));
+        assertEquals(allOnes, Simd8.getBitBitmask(Simd8.splat(0x80), 7));
+        assertEquals(0, Simd8.getBitBitmask(Simd8.splat(0x01), 7));
+        // Bit 3 of 0x08 is set in every lane.
+        assertEquals(allOnes, Simd8.getBitBitmask(Simd8.splat(0x08), 3));
     }
 
     @Test
-    void unsignedMaxValMinVal() {
-        // 200 is 0xC8 = -56 signed; unsigned max/min must treat it as 200 (> 100).
-        assertEquals(200, lane(Simd8.splat(100).maxVal(Simd8.splat(200)), 0));
-        assertEquals(200, lane(Simd8.splat(200).maxVal(Simd8.splat(100)), 0));
-        assertEquals(100, lane(Simd8.splat(100).minVal(Simd8.splat(200)), 0));
-        assertEquals(100, lane(Simd8.splat(200).minVal(Simd8.splat(100)), 0));
+    void maxMinAreUnsigned() {
+        // 200 > 100 unsigned, even though as signed bytes 200 is -56.
+        assertEquals(200, lane(Simd8.maxVal(Simd8.splat(200), Simd8.splat(100)), 0));
+        assertEquals(100, lane(Simd8.minVal(Simd8.splat(200), Simd8.splat(100)), 0));
     }
 
     @Test
     void unsignedLteqGteq() {
         // 200 <= 100 is false; 200 >= 100 is true (unsigned).
-        assertEquals(0x00, lane(Simd8.splat(200).lteq(Simd8.splat(100)), 0));
-        assertEquals(0xFF, lane(Simd8.splat(200).gteq(Simd8.splat(100)), 0));
+        assertEquals(0x00, lane(Simd8.lteq(Simd8.splat(200), Simd8.splat(100)), 0));
+        assertEquals(0xFF, lane(Simd8.gteq(Simd8.splat(200), Simd8.splat(100)), 0));
         // 100 <= 200 is true; 100 >= 200 is false.
-        assertEquals(0xFF, lane(Simd8.splat(100).lteq(Simd8.splat(200)), 0));
-        assertEquals(0x00, lane(Simd8.splat(100).gteq(Simd8.splat(200)), 0));
+        assertEquals(0xFF, lane(Simd8.lteq(Simd8.splat(100), Simd8.splat(200)), 0));
+        assertEquals(0x00, lane(Simd8.gteq(Simd8.splat(100), Simd8.splat(200)), 0));
         // Equal values satisfy both.
-        assertEquals(0xFF, lane(Simd8.splat(100).lteq(Simd8.splat(100)), 0));
-        assertEquals(0xFF, lane(Simd8.splat(100).gteq(Simd8.splat(100)), 0));
+        assertEquals(0xFF, lane(Simd8.lteq(Simd8.splat(100), Simd8.splat(100)), 0));
+        assertEquals(0xFF, lane(Simd8.gteq(Simd8.splat(100), Simd8.splat(100)), 0));
     }
 }

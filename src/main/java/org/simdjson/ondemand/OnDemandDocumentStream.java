@@ -9,6 +9,8 @@ import org.simdjson.vector.DomParserImpl;
 import org.simdjson.vector.Simd8;
 import org.simdjson.vector.Simd8x64;
 
+import jdk.incubator.vector.ByteVector;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Iterator;
@@ -303,13 +305,15 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
         if (absStart >= absLimit) {
             return -1;
         }
-        Simd8 needle = Simd8.splat(delimiter);
+        ByteVector needle = Simd8.splat(delimiter);
         int blockSize = Simd8x64.BLOCK_SIZE;
         // Align the first block down to a 64-byte boundary; leading bytes below absStart are masked.
         long blockStart = ((long) absStart) & ~((long) blockSize - 1);
         long limit = absLimit;
+        Simd8x64 simdBlock = Simd8x64.allocate();
         for (long abs = blockStart; abs < limit; abs += blockSize) {
-            long mask = Simd8x64.load(buf, abs).eq(needle);
+            simdBlock.loadInto(buf, abs);
+            long mask = simdBlock.eq(needle);
             // Keep only bits within [absStart, absLimit) relative to this block.
             long block = abs;
             long skip = ((long) absStart) - block;

@@ -15,12 +15,15 @@ import java.nio.ByteOrder;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Locks in the allocation finding: the {@code Simd8} wrapper allocates one object per operation,
- * while the equivalent raw {@code ByteVector} chain allocates nothing.
+ * Locks in the allocation finding that motivated the stage-1 de-allocation: the former
+ * {@code Simd8} instance wrapper allocated one object per operation, while the equivalent raw
+ * {@code ByteVector} chain allocates nothing.
  *
- * <p>These assertions are the regression guard for the de-allocation work: if a future change lets
- * escape analysis scalarize {@code Simd8}, the raw path stays at zero and the wrapper path drops,
- * which is the signal that the wrapper is no longer needed.
+ * <p>After the refactor {@code Simd8} is a static helper surface over {@link ByteVector}, so
+ * both the raw chain and the {@code Simd8}-helper chain must now be allocation-free. These
+ * assertions are the regression guard: if a future change reintroduces a per-operation object
+ * (or lets escape analysis stop scalarizing the chain), the {@code Simd8} helper path stops
+ * reporting 0 B/op and this test fails.
  */
 class Simd8AllocationTest {
 
@@ -51,24 +54,40 @@ class Simd8AllocationTest {
     }
 
     @Test
-    void simd8WrapperAllocatesPerOperation() {
+    void simd8StaticHelpersDoNotAllocate() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(256);
             for (int i = 0; i < 256; i++) {
                 seg.set(ValueLayout.JAVA_BYTE, i, (byte) (i * 7));
             }
-            Simd8 a = Simd8.load(seg, 0);
-            Simd8 b = Simd8.load(seg, 64);
+            ByteVector a = Simd8.load(seg, 0);
+            ByteVector b = Simd8.load(seg, 64);
+            ByteVector table = Simd8.lookupTable(new int[]{' ', 100, 100, 100, 17, 100, 113, 2, 100, '\t', '\n', 112, 100, '\r', 100, 100});
 
-            double allocated = allocatedPerOp(() -> sink += a.or(b).anyBitSet() ? 1 : 0, 2_000_000);
-            // One Simd8 object per operation (32 B with 16-byte vectors, larger on wider hosts).
-            assertTrue(allocated >= 16.0,
-                    "Simd8.or must still allocate its result wrapper, got " + allocated + " B/op");
+            double orAllocated = allocatedPerOp(() ->
+                    sink += Simd8.anyBitSet(Simd8.or(a, b)) ? 1 : 0, 2_000_000);
+            assertTrue(orAllocated <= 1.0,
+                    "Simd8.or static helper must not allocate, got " + orAllocated + " B/op");
+
+            double chainAllocated = allocatedPerOp(() ->
+                    sink += Simd8.anyBitSet(Simd8.and(Simd8.or(a, b), a)) ? 1 : 0, 2_000_000);
+            assertTrue(chainAllocated <= 1.0,
+                    "Simd8 2-op chain must not allocate, got " + chainAllocated + " B/op");
+
+            double prevAllocated = allocatedPerOp(() ->
+                    sink += Simd8.anyBitSet(Simd8.prev(a, 1, b)) ? 1 : 0, 2_000_000);
+            assertTrue(prevAllocated <= 1.0,
+                    "Simd8.prev must not allocate, got " + prevAllocated + " B/op");
+
+            double lookupAllocated = allocatedPerOp(() ->
+                    sink += Simd8.anyBitSet(Simd8.lookup16(table, a)) ? 1 : 0, 2_000_000);
+            assertTrue(lookupAllocated <= 1.0,
+                    "Simd8.lookup16 must not allocate, got " + lookupAllocated + " B/op");
         }
     }
 
     /**
-     * The de-allocated classification chain must produce the same masks as the wrapper chain
+     * The de-allocated classification chain must produce the same masks as the reference chain
      * (0 mismatches over the whole input). This is the correctness guard for the refactor.
      */
     @Test
@@ -125,10 +144,10 @@ class Simd8AllocationTest {
         long ws = 0;
         long op = 0;
         for (int i = 0; i < chunks; i++) {
-            Simd8 chunk = Simd8.load(seg, off + (long) i * vlen);
-            Simd8 index = chunk.wrappingAdd(Simd8.splat(3));
-            long opChunk = index.lookup16HighNibble(opTable).eqToBitmask(chunk);
-            long wsChunk = chunk.lookup16(wsTable).eqToBitmask(chunk);
+            ByteVector chunk = Simd8.load(seg, off + (long) i * vlen);
+            ByteVector index = Simd8.wrappingAdd(chunk, Simd8.splat(3));
+            long opChunk = Simd8.eqToBitmask(Simd8.lookup16HighNibble(opTable, index), chunk);
+            long wsChunk = Simd8.eqToBitmask(Simd8.lookup16(wsTable, chunk), chunk);
             ws |= wsChunk << (i * vlen);
             op |= opChunk << (i * vlen);
         }

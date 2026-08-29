@@ -14,18 +14,20 @@ import java.nio.ByteOrder;
 import java.util.Locale;
 
 /**
- * Reproducible allocation diagnostics for the {@code Simd8} wrapper overhead.
+ * Reproducible allocation diagnostics for the {@code Simd8} SIMD layer.
  *
- * <p>Profiling the parse hot path showed the port allocates ~20-28x the input size per parse,
- * dominated by the Vector API path. This tool isolates the cause: {@code Simd8} is an immutable
- * wrapper around {@link ByteVector}, and every operation constructs a new instance that the JIT's
- * escape analysis does not scalarize, whereas the equivalent raw {@code ByteVector} chain allocates
- * nothing.
+ * <p>Profiling the parse hot path originally showed the port allocates ~20-28x the input size per
+ * parse, dominated by the Vector API path. The cause was that {@code Simd8} was an immutable
+ * <em>instance</em> wrapper around {@link ByteVector}, and every operation constructed a new
+ * instance that the JIT's escape analysis did not scalarize, whereas the equivalent raw
+ * {@code ByteVector} chain allocates nothing. After the de-allocation refactor {@code Simd8} is a
+ * static helper surface, so both paths should now report 0 B/op; this tool verifies that and keeps
+ * the regression visible.
  *
  * <p>It measures, per operation, the allocated bytes from
  * {@link com.sun.management.ThreadMXBean#getCurrentThreadAllocatedBytes()}, and runs a realistic
- * stage-1 classification chain both through the wrapper and de-allocated, comparing time, allocation
- * and (for the kernel) output equality.
+ * stage-1 classification chain both through the current {@code Simd8} helpers and the raw
+ * {@code ByteVector} chain, comparing time, allocation and (for the kernel) output equality.
  *
  * <p>Run:
  * <pre>
@@ -68,15 +70,15 @@ public final class AllocationDiagnostics {
         measureKernel(data, iterations);
     }
 
-    /** Per-operation allocation: raw {@code ByteVector} vs the {@code Simd8} wrapper. */
+    /** Per-operation allocation: the raw {@code ByteVector} chain vs the {@code Simd8} helpers. */
     private static void measurePerOpAllocation() throws Exception {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(256);
             for (int i = 0; i < 256; i++) {
                 seg.set(ValueLayout.JAVA_BYTE, i, (byte) (i * 7));
             }
-            final Simd8 v = Simd8.load(seg, 0);
-            final Simd8 w = Simd8.load(seg, 64);
+            final ByteVector v = Simd8.load(seg, 0);
+            final ByteVector w = Simd8.load(seg, 64);
             final ByteVector bv = ByteVector.fromMemorySegment(SP, seg, 0, ByteOrder.nativeOrder());
             final ByteVector bw = ByteVector.fromMemorySegment(SP, seg, 64, ByteOrder.nativeOrder());
             final ByteVector table = Simd8.lookupTable(WS_TABLE);
@@ -88,17 +90,17 @@ public final class AllocationDiagnostics {
             System.out.printf(Locale.ROOT, "  raw ByteVector.rearrange(shuffle)  : %8.1f%n",
                     allocatedPerOp(() -> sink += table.rearrange(bv.and((byte) 15).toShuffle()).eq((byte) 1).anyTrue() ? 1 : 0, n));
             System.out.printf(Locale.ROOT, "  Simd8.or + anyBitSet               : %8.1f%n",
-                    allocatedPerOp(() -> sink += v.or(w).anyBitSet() ? 1 : 0, n));
+                    allocatedPerOp(() -> sink += Simd8.anyBitSet(Simd8.or(v, w)) ? 1 : 0, n));
             System.out.printf(Locale.ROOT, "  Simd8.or + and + anyBitSet         : %8.1f%n",
-                    allocatedPerOp(() -> sink += v.or(w).and(v).anyBitSet() ? 1 : 0, n));
+                    allocatedPerOp(() -> sink += Simd8.anyBitSet(Simd8.and(Simd8.or(v, w), v)) ? 1 : 0, n));
             System.out.printf(Locale.ROOT, "  Simd8.prev + anyBitSet             : %8.1f%n",
-                    allocatedPerOp(() -> sink += v.prev(1, w).anyBitSet() ? 1 : 0, n));
+                    allocatedPerOp(() -> sink += Simd8.anyBitSet(Simd8.prev(v, 1, w)) ? 1 : 0, n));
             System.out.printf(Locale.ROOT, "  Simd8.lookup16 + anyBitSet         : %8.1f%n",
-                    allocatedPerOp(() -> sink += v.lookup16(table).anyBitSet() ? 1 : 0, n));
+                    allocatedPerOp(() -> sink += Simd8.anyBitSet(Simd8.lookup16(table, v)) ? 1 : 0, n));
         }
     }
 
-    /** Time and allocation for the classification chain, wrapper vs de-allocated, plus equality. */
+    /** Time and allocation for the classification chain, Simd8 helpers vs raw ByteVector, plus equality. */
     private static void measureKernel(byte[] data, int iterations) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(data.length + (long) BLOCK);
@@ -146,12 +148,12 @@ public final class AllocationDiagnostics {
                 }
             }, iterations, blocks);
 
-            System.out.printf(Locale.ROOT, "  Simd8 wrapper   : %6.2f ns/block  %8.1f B/block%n",
-                    wrappedNs, (double) wrappedBytes);
-            System.out.printf(Locale.ROOT, "  de-allocated    : %6.2f ns/block  %8.1f B/block%n",
+            System.out.printf(Locale.ROOT, "  raw ByteVector  : %6.2f ns/block  %8.1f B/block%n",
                     deallocNs, (double) deallocBytes);
-            if (deallocNs > 0) {
-                System.out.printf(Locale.ROOT, "  speedup         : %.2fx%n", wrappedNs / deallocNs);
+            System.out.printf(Locale.ROOT, "  Simd8 helpers   : %6.2f ns/block  %8.1f B/block%n",
+                    wrappedNs, (double) wrappedBytes);
+            if (wrappedNs > 0) {
+                System.out.printf(Locale.ROOT, "  ratio           : %.2fx%n", wrappedNs / deallocNs);
             }
         }
     }
@@ -177,18 +179,20 @@ public final class AllocationDiagnostics {
         out[1] = opMask;
     }
 
-    /** The same classification through the current {@code Simd8} wrapper. */
+    /**
+     * The stage-1 classification chain through the {@link Simd8} static helpers (which, after the
+     * de-allocation refactor, must allocate nothing and match the raw register chain). Named
+     * {@code wrappedClassify} for continuity with the original diagnostic.
+     */
     private static long wrappedClassify(MemorySegment seg, long off, ByteVector opTable,
                                         ByteVector wsTable) {
         long ws = 0;
         long op = 0;
         for (int i = 0; i < NUM_CHUNKS; i++) {
-            Simd8 chunk = Simd8.load(seg, off + (long) i * VLEN);
-            Simd8 index = chunk.wrappingAdd(Simd8.splat(3));
-            Simd8 opLookup = index.lookup16HighNibble(opTable);
-            long opChunk = opLookup.eqToBitmask(chunk);
-            Simd8 wsLookup = chunk.lookup16(wsTable);
-            long wsChunk = wsLookup.eqToBitmask(chunk);
+            ByteVector chunk = Simd8.load(seg, off + (long) i * VLEN);
+            ByteVector index = Simd8.wrappingAdd(chunk, Simd8.splat(3));
+            long opChunk = Simd8.eqToBitmask(Simd8.lookup16HighNibble(opTable, index), chunk);
+            long wsChunk = Simd8.eqToBitmask(Simd8.lookup16(wsTable, chunk), chunk);
             ws |= wsChunk << (i * VLEN);
             op |= opChunk << (i * VLEN);
         }

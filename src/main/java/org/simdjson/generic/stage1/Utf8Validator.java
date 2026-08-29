@@ -29,14 +29,15 @@ public final class Utf8Validator {
     public static boolean validateUtf8(MemorySegment input, long length) {
         Utf8Lookup4 checker = new Utf8Lookup4();
         BufBlockReader reader = new BufBlockReader(input, length, STEP_SIZE);
+        Simd8x64 block = Simd8x64.allocate();
         while (reader.hasFullBlock()) {
-            Simd8x64 block = Simd8x64.load(reader.fullBlock(), 0);
+            block.loadInto(reader.fullBlock(), 0);
             checker.checkNextInput(block);
             reader.advance();
         }
         MemorySegment tail = MemorySegment.ofArray(new byte[STEP_SIZE]);
         reader.getRemainder(tail);
-        Simd8x64 block = Simd8x64.load(tail, 0);
+        block.loadInto(tail, 0);
         checker.checkNextInput(block);
         checker.checkEof();
         return !checker.hasErrors();

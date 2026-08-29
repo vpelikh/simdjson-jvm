@@ -19,7 +19,8 @@ import java.util.Objects;
  *
  * <p>1:1 port of the C++ {@code simdjson::SIMDJSON_IMPLEMENTATION::dom_parser_implementation}
  * instantiated for the SIMD kernels (e.g. {@code haswell}). Uses {@code jdk.incubator.vector}
- * through the {@link Simd8} wrapper. The Vector API degrades gracefully to per-lane scalar
+ * through the static {@link Simd8} helpers over raw {@link jdk.incubator.vector.ByteVector}
+ * registers. The Vector API degrades gracefully to per-lane scalar
  * execution on hosts without SIMD, so this is the library's single backend and the only DOM
  * parser implementation.
  *

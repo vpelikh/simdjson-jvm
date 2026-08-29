@@ -2,6 +2,8 @@ package org.simdjson.generic.stage2;
 
 import org.simdjson.vector.Simd8;
 
+import jdk.incubator.vector.ByteVector;
+
 import java.lang.foreign.MemorySegment;
 
 /**
@@ -83,27 +85,27 @@ public final class BackslashAndQuote {
             // exactly two chunks, packed with hardcoded shifts. Avoids the general loop's
             // per-chunk variable-shift + OR. Simd8.SIZE is a final, so the JIT folds this
             // branch away on a 16-byte host.
-            Simd8 c0 = Simd8.load(src, srcPos);
-            Simd8 c1 = Simd8.load(src, srcPos + 16);
-            c0.store(dst, dstPos);
-            c1.store(dst, dstPos + 16);
+            ByteVector c0 = Simd8.load(src, srcPos);
+            ByteVector c1 = Simd8.load(src, srcPos + 16);
+            Simd8.store(c0, dst, dstPos);
+            Simd8.store(c1, dst, dstPos + 16);
             // Each 16-lane toBitmask() is 16 bits; keep the low-half mask for parity with the
             // C++ packing, and shift the second half up into bits 16..31. eqToBitmask avoids
             // the eq()->bytes->mask round-trip (several x faster on the hot path).
-            bsBits = (c0.eqToBitmask(Simd8.SPLAT_BACKSLASH) & 0xFFFF)
-                   | (c1.eqToBitmask(Simd8.SPLAT_BACKSLASH) << 16);
-            quoteBits = (c0.eqToBitmask(Simd8.SPLAT_QUOTE) & 0xFFFF)
-                      | (c1.eqToBitmask(Simd8.SPLAT_QUOTE) << 16);
+            bsBits = (Simd8.eqToBitmask(c0, Simd8.SPLAT_BACKSLASH) & 0xFFFF)
+                   | (Simd8.eqToBitmask(c1, Simd8.SPLAT_BACKSLASH) << 16);
+            quoteBits = (Simd8.eqToBitmask(c0, Simd8.SPLAT_QUOTE) & 0xFFFF)
+                      | (Simd8.eqToBitmask(c1, Simd8.SPLAT_QUOTE) << 16);
         } else {
             // General path for wider (haswell 32, icelake 64) or narrower lanes: one chunk per
             // Simd8.SIZE, packing each bitmask at its lane offset.
             long b = 0;
             long q = 0;
             for (int i = 0; i < NUM_CHUNKS; i++) {
-                Simd8 chunk = Simd8.load(src, srcPos + (long) i * Simd8.SIZE);
-                chunk.store(dst, dstPos + (long) i * Simd8.SIZE);
-                b |= chunk.eqToBitmask(Simd8.SPLAT_BACKSLASH) << ((long) i * Simd8.SIZE);
-                q |= chunk.eqToBitmask(Simd8.SPLAT_QUOTE) << ((long) i * Simd8.SIZE);
+                ByteVector chunk = Simd8.load(src, srcPos + (long) i * Simd8.SIZE);
+                Simd8.store(chunk, dst, dstPos + (long) i * Simd8.SIZE);
+                b |= Simd8.eqToBitmask(chunk, Simd8.SPLAT_BACKSLASH) << ((long) i * Simd8.SIZE);
+                q |= Simd8.eqToBitmask(chunk, Simd8.SPLAT_QUOTE) << ((long) i * Simd8.SIZE);
             }
             bsBits = b;
             quoteBits = q;

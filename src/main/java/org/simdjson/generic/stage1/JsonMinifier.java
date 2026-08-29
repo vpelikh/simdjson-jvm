@@ -30,6 +30,9 @@ public final class JsonMinifier {
 
     private final JsonScanner scanner = new JsonScanner();
 
+    /** A single reusable block, reloaded in place for every 64-byte step. */
+    private final Simd8x64 in = Simd8x64.allocate();
+
     /** The output segment being written, or {@code null} while processing a local remainder block. */
     private MemorySegment output;
 
@@ -95,7 +98,7 @@ public final class JsonMinifier {
      * <p>Port of {@code json_minifier::step<64>} ({@code json_minifier.h}).
      */
     private void step(MemorySegment block) {
-        Simd8x64 in = Simd8x64.load(block, 0);
+        in.loadInto(block, 0);
         JsonBlock theBlock = scanner.next(in);
         next(in, theBlock);
     }

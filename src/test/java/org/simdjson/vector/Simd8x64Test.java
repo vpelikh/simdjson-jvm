@@ -3,7 +3,6 @@ package org.simdjson.vector;
 import org.junit.jupiter.api.Test;
 
 import jdk.incubator.vector.ByteVector;
-
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -89,7 +88,7 @@ class Simd8x64Test {
     @Test
     void ofRejectsWrongChunkCount() {
         assertThrows(IllegalArgumentException.class, () -> Simd8x64.of(Simd8.splat(1)));
-        assertThrows(NullPointerException.class, () -> Simd8x64.of((Simd8[]) null));
+        assertThrows(NullPointerException.class, () -> Simd8x64.of((ByteVector[]) null));
     }
 
     @Test
@@ -97,15 +96,15 @@ class Simd8x64Test {
         Simd8x64 block = Simd8x64.load(pattern(), 0);
         // chunk i covers bytes [i*Simd8.SIZE, (i+1)*Simd8.SIZE).
         for (int c = 0; c < Simd8x64.NUM_CHUNKS; c++) {
-            Simd8 chunk = block.chunk(c);
+            ByteVector chunk = block.chunk(c);
             assertEquals(c * Simd8.SIZE & 0xFF, byteAtChunk(chunk, 0));
         }
         assertThrows(IndexOutOfBoundsException.class, () -> block.chunk(Simd8x64.NUM_CHUNKS));
     }
 
-    private static int byteAtChunk(Simd8 chunk, int i) {
+    private static int byteAtChunk(ByteVector chunk, int i) {
         MemorySegment out = MemorySegment.ofArray(new byte[Simd8.SIZE]);
-        chunk.store(out, 0);
+        Simd8.store(chunk, out, 0);
         return out.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
     }
 
@@ -133,12 +132,12 @@ class Simd8x64Test {
         byte[] data = new byte[Simd8x64.BLOCK_SIZE];
         data[Simd8x64.BLOCK_SIZE - 1] = (byte) 0x80;
         Simd8x64 block = Simd8x64.load(MemorySegment.ofArray(data), 0);
-        Simd8 reduced = block.reduceOr();
+        ByteVector reduced = block.reduceOr();
         // The high bit of the last chunk's last lane is set.
-        assertTrue(reduced.anyBitSet());
+        assertTrue(Simd8.anyBitSet(reduced));
         // reduce_or of all-zero is zero.
         Simd8x64 zeros = Simd8x64.load(MemorySegment.ofArray(new byte[Simd8x64.BLOCK_SIZE]), 0);
-        assertTrue(!zeros.reduceOr().anyBitSet());
+        assertTrue(!Simd8.anyBitSet(zeros.reduceOr()));
     }
 
     @Test

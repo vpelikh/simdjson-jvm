@@ -75,15 +75,15 @@ public final class Utf8Lookup4 {
 
     /**
      * Tail sentinel used by {@code is_incomplete} (port of the C++ {@code max_array}), sized to
-     * the current SIMD lane count and rendered as a {@link Simd8}, built once.
+     * the current SIMD lane count and rendered as a {@link ByteVector}, built once.
      */
-    private static final Simd8 MAX_VALUE;
+    private static final ByteVector MAX_VALUE;
 
     static {
         // max_array: all 0xff except the final three tail bytes (the lead-byte upper bounds
         // 0xf0-1, 0xe0-1, 0xc0-1 = 0xef, 0xdf, 0xbf), matching the C++ is_incomplete constant
         // table (which loads the last simd8-lane bytes). Filled and copied into a byte
-        // MemorySegment, then loaded directly into a Simd8.
+        // MemorySegment, then loaded directly into a ByteVector.
         MemorySegment max = MemorySegment.ofArray(new byte[Simd8.SIZE]);
         max.fill((byte) 0xff);
         // Tail sentinels 0xf0-1, 0xe0-1, 0xc0-1 = 0xef, 0xdf, 0xbf, bulk-copied into the last bytes.
@@ -93,13 +93,13 @@ public final class Utf8Lookup4 {
     }
 
     // If this is nonzero, there has been a UTF-8 error.
-    private Simd8 error;
+    private ByteVector error;
 
     // The last input we received.
-    private Simd8 prevInputBlock;
+    private ByteVector prevInputBlock;
 
     // Whether the last input we received was incomplete (used for ASCII fast path).
-    private Simd8 prevIncomplete;
+    private ByteVector prevIncomplete;
 
     /**
      * Create an empty UTF-8 checker.
@@ -113,11 +113,11 @@ public final class Utf8Lookup4 {
     /**
      * Check whether the current bytes are valid UTF-8, given the previous chunk.
      */
-    private void checkUtf8Bytes(Simd8 input, Simd8 prevInput) {
-        Simd8 prev1 = input.prev(1, prevInput);
-        Simd8 sc = checkSpecialCases(input, prev1);
-        Simd8 mc = checkMultibyteLengths(input, prevInput, sc);
-        this.error = this.error.or(mc);
+    private void checkUtf8Bytes(ByteVector input, ByteVector prevInput) {
+        ByteVector prev1 = Simd8.prev(input, 1, prevInput);
+        ByteVector sc = checkSpecialCases(input, prev1);
+        ByteVector mc = checkMultibyteLengths(input, prevInput, sc);
+        this.error = Simd8.or(this.error, mc);
     }
 
     /**
@@ -127,7 +127,7 @@ public final class Utf8Lookup4 {
     public void checkEof() {
         // If the previous block had incomplete UTF-8 characters at the end, an ASCII block can't
         // possibly finish them.
-        this.error = this.error.or(prevIncomplete);
+        this.error = Simd8.or(this.error, prevIncomplete);
     }
 
     /**
@@ -137,11 +137,11 @@ public final class Utf8Lookup4 {
      */
     public void checkNextInput(Simd8x64 input) {
         if (input.isAscii()) {
-            this.error = this.error.or(prevIncomplete);
+            this.error = Simd8.or(this.error, prevIncomplete);
         } else {
             int n = Simd8x64.NUM_CHUNKS;
             for (int i = 0; i < n; i++) {
-                Simd8 prev = (i == 0) ? prevInputBlock : input.chunk(i - 1);
+                ByteVector prev = (i == 0) ? prevInputBlock : input.chunk(i - 1);
                 checkUtf8Bytes(input.chunk(i), prev);
             }
             this.prevIncomplete = isIncomplete(input.chunk(n - 1));
@@ -155,39 +155,39 @@ public final class Utf8Lookup4 {
      * @return {@code true} if there is a UTF-8 error
      */
     public boolean hasErrors() {
-        return error.anyBitSet();
+        return Simd8.anyBitSet(error);
     }
 
-    private static Simd8 checkSpecialCases(Simd8 input, Simd8 prev1) {
-        Simd8 byte1High = prev1.shr(4).lookup16(BYTE_1_HIGH_TABLE_VEC);
-        Simd8 byte1Low = prev1.and(Simd8.SPLAT_0x0F).lookup16(BYTE_1_LOW_TABLE_VEC);
-        Simd8 byte2High = input.shr(4).lookup16(BYTE_2_HIGH_TABLE_VEC);
-        return byte1High.and(byte1Low).and(byte2High);
+    private static ByteVector checkSpecialCases(ByteVector input, ByteVector prev1) {
+        ByteVector byte1High = Simd8.lookup16(BYTE_1_HIGH_TABLE_VEC, Simd8.shr(prev1, 4));
+        ByteVector byte1Low = Simd8.lookup16(BYTE_1_LOW_TABLE_VEC, Simd8.and(prev1, Simd8.SPLAT_0x0F));
+        ByteVector byte2High = Simd8.lookup16(BYTE_2_HIGH_TABLE_VEC, Simd8.shr(input, 4));
+        return Simd8.and(Simd8.and(byte1High, byte1Low), byte2High);
     }
 
-    private static Simd8 checkMultibyteLengths(Simd8 input, Simd8 prevInput, Simd8 sc) {
-        Simd8 prev2 = input.prev(2, prevInput);
-        Simd8 prev3 = input.prev(3, prevInput);
-        Simd8 must23 = mustBe23Continuation(prev2, prev3);
-        Simd8 must23_80 = must23.and(Simd8.SPLAT_0x80);
-        return must23_80.xor(sc);
+    private static ByteVector checkMultibyteLengths(ByteVector input, ByteVector prevInput, ByteVector sc) {
+        ByteVector prev2 = Simd8.prev(input, 2, prevInput);
+        ByteVector prev3 = Simd8.prev(input, 3, prevInput);
+        ByteVector must23 = mustBe23Continuation(prev2, prev3);
+        ByteVector must23_80 = Simd8.and(must23, Simd8.SPLAT_0x80);
+        return Simd8.xor(must23_80, sc);
     }
 
     /**
      * Port of the per-kernel {@code must_be_2_3_continuation} (e.g. westmere):
      * is_third_byte = prev2.saturating_sub(0xe0 - 0x80); is_fourth_byte = prev3.saturating_sub(0xf0 - 0x80).
      */
-    private static Simd8 mustBe23Continuation(Simd8 prev2, Simd8 prev3) {
-        Simd8 isThirdByte = prev2.saturatingSub(Simd8.SPLAT_0x60); // Only 111_____ will be >= 0x80
-        Simd8 isFourthByte = prev3.saturatingSub(Simd8.SPLAT_0x70); // Only 1111____ will be >= 0x80
-        return isThirdByte.or(isFourthByte);
+    private static ByteVector mustBe23Continuation(ByteVector prev2, ByteVector prev3) {
+        ByteVector isThirdByte = Simd8.saturatingSub(prev2, Simd8.SPLAT_0x60); // Only 111_____ will be >= 0x80
+        ByteVector isFourthByte = Simd8.saturatingSub(prev3, Simd8.SPLAT_0x70); // Only 1111____ will be >= 0x80
+        return Simd8.or(isThirdByte, isFourthByte);
     }
 
-    private static Simd8 isIncomplete(Simd8 input) {
+    private static ByteVector isIncomplete(ByteVector input) {
         // Port of the westmere/16-byte is_incomplete using the max_array tail.
         // If the previous input's last bytes look like the start of a multi-byte char that
         // ended at EOF, they were too short. max_array[-3..-1] = {0xef, 0xdf, 0xbf} (i.e.
         // 0xf0-1, 0xe0-1, 0xc0-1) for the top three bytes; the rest are 0xff.
-        return input.gtBits(MAX_VALUE);
+        return Simd8.gtBits(input, MAX_VALUE);
     }
 }
