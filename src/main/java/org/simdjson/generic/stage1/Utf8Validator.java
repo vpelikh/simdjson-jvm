@@ -31,7 +31,7 @@ public final class Utf8Validator {
         BufBlockReader reader = new BufBlockReader(input, length, STEP_SIZE);
         Simd8x64 block = Simd8x64.allocate();
         while (reader.hasFullBlock()) {
-            block.loadInto(reader.fullBlock(), 0);
+            block.loadInto(reader.buf(), reader.blockOffset());
             checker.checkNextInput(block);
             reader.advance();
         }

@@ -59,6 +59,20 @@ public final class BufBlockReader {
     }
 
     /**
+     * The underlying buffer (not sliced). Together with {@link #blockOffset()} this lets the
+     * hot path point a cost-free SIMD cursor at the current block instead of taking a per-block
+     * {@link MemorySegment#asSlice(long, long)} (a slice allocates a view object).
+     */
+    public MemorySegment buf() {
+        return buf;
+    }
+
+    /** The byte offset of the current block within {@link #buf()}. */
+    public long blockOffset() {
+        return idx;
+    }
+
+    /**
      * Get the last block, padded with spaces, into a {@link MemorySegment} that is exactly
      * {@code stepSize} bytes (the segment must have {@code stepSize} writable bytes).
      *

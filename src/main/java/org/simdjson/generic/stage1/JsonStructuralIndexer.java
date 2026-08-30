@@ -81,13 +81,15 @@ public final class JsonStructuralIndexer {
 
         // Read all but the last block, then take care of the last block.
         while (reader.hasFullBlock()) {
-            indexerRun.step(reader.fullBlock(), reader);
+            // Point the cursor straight at buf[blockOffset, blockOffset+64) instead of taking a
+            // per-block MemorySegment.asSlice, which allocates a view object every 64 bytes.
+            indexerRun.step(reader.buf(), reader.blockOffset(), reader);
         }
         MemorySegment block = MemorySegment.ofArray(new byte[STEP_SIZE]);
         if (reader.getRemainder(block) == 0) {
             return ErrorCode.UNEXPECTED_ERROR;
         }
-        indexerRun.step(block, reader);
+        indexerRun.step(block, 0, reader);
         return indexerRun.finish(buf, effectiveLen, partial, reader, setNStructuralIndexesCallback);
     }
 
@@ -97,12 +99,11 @@ public final class JsonStructuralIndexer {
     }
 
     /**
-     * Scan one 64-byte block. Mirrors {@code step<64>}.
+     * Scan one 64-byte block starting at {@code offset} in {@code block}. Mirrors {@code step<64>}.
      */
-    private void step(MemorySegment block, BufBlockReader reader) {
-        // Reuse one block for the whole run: allocating the chunk array per 64-byte block
-        // defeats the JIT's escape analysis and slows the surrounding scalar kernels.
-        in.loadInto(block, 0);
+    private void step(MemorySegment block, long offset, BufBlockReader reader) {
+        // Reuse one block across the sweep and point it straight at buf[offset, offset+64).
+        in.loadInto(block, offset);
         JsonBlock theBlock = scanner.next(in);
         next(in, theBlock, reader.blockIndex());
         reader.advance();

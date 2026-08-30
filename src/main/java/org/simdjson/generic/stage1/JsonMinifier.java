@@ -59,7 +59,7 @@ public final class JsonMinifier {
 
         // Index every full block directly into the output.
         while (reader.hasFullBlock()) {
-            minifier.step(reader.fullBlock());
+            minifier.step(reader.buf(), reader.blockOffset());
             reader.advance();
         }
 
@@ -74,7 +74,7 @@ public final class JsonMinifier {
             long guardedDst = minifier.outputPos;
             minifier.output = outBlock;
             minifier.outputPos = 0;
-            minifier.step(remainder);
+            minifier.step(remainder, 0);
             long toWrite = minifier.outputPos;
             // In some cases, we could be enticed to consider the padded spaces as part of the
             // string. This is fine as long as we do not write more than we consumed.
@@ -97,8 +97,8 @@ public final class JsonMinifier {
      *
      * <p>Port of {@code json_minifier::step<64>} ({@code json_minifier.h}).
      */
-    private void step(MemorySegment block) {
-        in.loadInto(block, 0);
+    private void step(MemorySegment block, long offset) {
+        in.loadInto(block, offset);
         JsonBlock theBlock = scanner.next(in);
         next(in, theBlock);
     }
