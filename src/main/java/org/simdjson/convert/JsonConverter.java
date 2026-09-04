@@ -31,15 +31,15 @@ import java.util.concurrent.ConcurrentMap;
  * }</pre>
  *
  * <p>The actual conversion is delegated to {@link StdDeserializer#forType(java.lang.reflect.Type)},
- * so records/POJOs (with {@link org.simdjson.annotation.JsonName} / {@link
- * org.simdjson.annotation.JsonIgnore}), built-in scalars, {@code List}/{@code Set}/{@code Map},
- * {@code Optional}, enums and nested aggregates behave exactly as in the on-demand API. This class
- * is deliberately a thin, cached facade over that machinery rather than a second deserializer:
- * behavior stays consistent with {@code org.simdjson.ondemand.StdDeserializer}. In particular, the
- * supported scalar set is exactly that of {@code StdDeserializer}: {@code int}/{@code long}/
- * {@code float}/{@code double}/{@code boolean}/{@code char} and {@code String} (plus enums and the
- * container/{@code Optional} types); {@code byte} and {@code short} are not supported, because the
- * underlying on-demand reader has no such entry.
+ * so records/POJOs (with the {@code org.simdjson.annotation} binding annotations, for example
+ * {@link org.simdjson.annotation.JsonName} / {@link org.simdjson.annotation.JsonIgnore}), built-in
+ * scalars, {@code List}/{@code Set}/{@code Map}, {@code Optional}, enums and nested aggregates
+ * behave exactly as in the on-demand API. This class is deliberately a thin, cached facade over that
+ * machinery rather than a second deserializer: behavior stays consistent with
+ * {@code org.simdjson.ondemand.StdDeserializer}. In particular, the supported scalar set is exactly
+ * that of {@code StdDeserializer}: the numeric primitives ({@code byte}/{@code short}/{@code int}/
+ * {@code long}/{@code float}/{@code double}), {@code boolean}, {@code char} and {@code String}
+ * (plus enums and the container/{@code Optional} types).
  *
  * <p>Deserializers are immutable and thread-safe, so they are built once per type and cached. The
  * per-call {@link OnDemandParser} itself is <em>not</em> thread-safe, but it never escapes a call.

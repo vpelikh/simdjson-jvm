@@ -35,10 +35,20 @@ src/jmh/java/org/simdjson/benchmark/
               CarBuilderBenchmark       c++/benchmark/car_builder/
   benchfeatures/
               BenchFeaturesBenchmark    c++/benchmark/benchfeatures.cpp
+  staticreflect/
+              TwitterStaticReflectBenchmark  c++/benchmark/static_reflect/twitter_benchmark/
+              CitmStaticReflectBenchmark     c++/benchmark/static_reflect/citm_catalog_benchmark/
 ```
 
 Reference-only C++ files (the third-party comparison harnesses: `nlohmann_json`, `rapidjson`,
-`yyjson`, `sajson`, `boostjson` and their msgpack/SAX variants) are **not** ported, per the issue.
+`yyjson`, `sajson`, `boostjson` and their msgpack/SAX variants, plus the Rust `serde` FFI) are
+**not** ported, per the issue.
+
+The `staticreflect/` package benchmarks typed access to the corpus through the reflected
+(Java analogue of C++26 static reflection) paths added for issue #6: an
+`StdDeserializer` plan on an on-demand value, `JsonConverter.fromJson`, and a
+`TypeReference` list. Each benchmark self-validates its typed result against an untyped DOM reference
+of the same document.
 
 ## Benchmark data
 

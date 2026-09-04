@@ -196,6 +196,31 @@ public final class OnDemandObject implements Iterable<OnDemandField> {
     }
 
     /**
+     * Walk every field of this object, invoking {@code visitor} for each. Unlike
+     * {@link #forEach(KeySelector, FieldConsumer)}, unknown keys are not skipped: the visitor sees
+     * them and can report {@link ErrorCode#UNKNOWN_FIELD}. Iteration errors are likewise returned.
+     *
+     * <p>This is the Java analogue of the C++ reflected deserializer's whole-object walk used when
+     * flattened members or strict unknown-field checking require visiting every key (issue #6).
+     *
+     * @param visitor the per-field callback
+     * @return {@link ErrorCode#SUCCESS} if the whole object was consumed cleanly
+     */
+    public ErrorCode forEachField(java.util.function.Function<OnDemandField, ErrorCode> visitor) {
+        ValueIterator v = iterOrThrow();
+        OnDemandObjectIterator it = new OnDemandObjectIterator(v);
+        while (it.hasNext()) {
+            OnDemandField field = it.next();
+            ErrorCode e = visitor.apply(field);
+            if (e != ErrorCode.SUCCESS) {
+                return e;
+            }
+        }
+        ErrorCode e = v.error();
+        return e != null ? e : ErrorCode.SUCCESS;
+    }
+
+    /**
      * Deserialize this object into a Java record or POJO using {@link StdDeserializer#forClass(Class)}.
      *
      * <p>Convenience wrapper around {@link OnDemandValue#deserialize(Deserializer)} applied to this
