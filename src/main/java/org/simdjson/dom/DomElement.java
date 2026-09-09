@@ -402,12 +402,28 @@ public final class DomElement implements Comparable<DomElement> {
         return tape == null ? null : tape.tapeRefType();
     }
 
-    /** Interpret a {@code long} as an unsigned 64-bit value and widen it to double. */
+    /**
+     * Interpret a {@code long} as an unsigned 64-bit value and widen it to double, correctly
+     * rounded to nearest-even, matching C++ {@code double(uint64_t)}.
+     *
+     * <p>A naive {@code (double)(value & 0x7FFF...L) + (double)(1L << 63)} is wrong twice over:
+     * {@code 1L << 63} is {@link Long#MIN_VALUE} (negative), and it also loses the round-up
+     * carry into the low bits. For an unsigned value {@code u >= 2^63} every representable
+     * double is a multiple of {@code 2^11}, so {@code u = q*2^11 + r}: rounding {@code q} by
+     * the dropped remainder {@code r} (with round-half-to-even) and scaling by {@code 2^11}
+     * gives the exact result. {@code value >>> 11} is a positive {@code long} that is exactly
+     * representable as a double, so {@code q}, {@code q+1} and the final scaling are all exact.
+     */
     private static double asUnsignedDouble(long value) {
         if (value >= 0) {
             return (double) value;
         }
-        return (double) (value & 0x7FFFFFFFFFFFFFFFL) + (double) (1L << 63);
+        long q = value >>> 11;
+        long r = value & 0x7FFL;
+        if (r > 1024L || (r == 1024L && (q & 1L) == 1L)) {
+            q++;
+        }
+        return (double) q * 2048.0;
     }
 
     /**

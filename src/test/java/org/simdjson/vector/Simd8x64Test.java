@@ -87,7 +87,12 @@ class Simd8x64Test {
 
     @Test
     void ofRejectsWrongChunkCount() {
-        assertThrows(IllegalArgumentException.class, () -> Simd8x64.of(Simd8.splat(1)));
+        // NUM_CHUNKS is host-dependent (64 / preferred lane width): 4 on a 128-bit species,
+        // 2 on 256-bit, 1 on 512-bit. A fixed single chunk is therefore not always wrong, so
+        // build a definitely-wrong array one element past the expected count.
+        ByteVector[] tooMany = new ByteVector[Simd8x64.NUM_CHUNKS + 1];
+        java.util.Arrays.fill(tooMany, Simd8.splat(1));
+        assertThrows(IllegalArgumentException.class, () -> Simd8x64.of(tooMany));
         assertThrows(NullPointerException.class, () -> Simd8x64.of((ByteVector[]) null));
     }
 

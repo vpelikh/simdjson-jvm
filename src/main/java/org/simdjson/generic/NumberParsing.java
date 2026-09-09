@@ -130,7 +130,10 @@ public final class NumberParsing {
      */
     private static double computeFloat64(long power, long i, boolean negative) {
         // Java evaluates floating-point as IEEE 754 double (FLT_EVAL_METHOD == 0).
-        if (-22 <= power && power <= 22 && i <= MAX_SAFE_DOUBLE) {
+        // The C++ `i` is uint64_t, so the i <= 2^53-1 guard is unsigned: a mantissa above
+        // Long.MAX_VALUE is negative as a Java long and must fall through to the exact path
+        // instead of taking the (lossy for large i) fast path.
+        if (-22 <= power && power <= 22 && Long.compareUnsigned(i, MAX_SAFE_DOUBLE) <= 0) {
             double d = (double) i; // lossless, 0 <= i <= 2^53 - 1
             if (power < 0) {
                 d /= NumberParsingTables.POWER_OF_TEN[(int) -power];
@@ -163,7 +166,13 @@ public final class NumberParsing {
         if ((firstProductHigh & 0x1FF) == 0x1FF) {
             long secondProductHigh = Value128.high(i, NumberParsingTables.POWER_OF_FIVE_128[index + 1]);
             long newLow = firstProductLow + secondProductHigh;
-            if (secondProductHigh > firstProductLow) {
+            // The C++ code adds first, then tests for carry on the *unsigned* 64-bit words:
+            //   firstproduct.low += secondproduct.high;
+            //   if(secondproduct.high > firstproduct.low) { firstproduct.high++; }
+            // The comparison must be unsigned (long comparison is signed in Java), otherwise a
+            // low word above 2^63 is misread as negative and the carry is missed, giving a
+            // 1-ULP error (e.g. 8167.8e46).
+            if (Long.compareUnsigned(secondProductHigh, newLow) > 0) {
                 firstProductHigh++; // carry
             }
             firstProductLow = newLow;
@@ -188,7 +197,10 @@ public final class NumberParsing {
         }
 
         // Round to even.
-        if ((lower <= 1) && (power >= -4) && (power <= 23) && ((mantissa & 3) == 1)) {
+        // C++ compares uint64_t lower <= 1, so the test is unsigned: a low word above 2^63
+        // (negative as a Java long) must NOT satisfy it, or the round-to-even shortcut fires
+        // spuriously and rounds the wrong way (e.g. 0.9622955394338841351).
+        if ((Long.compareUnsigned(lower, 1) <= 0) && (power >= -4) && (power <= 23) && ((mantissa & 3) == 1)) {
             if ((mantissa << (upperBit + 64 - 53 - 2)) == upper) {
                 mantissa &= ~1L; // do not round up
             }

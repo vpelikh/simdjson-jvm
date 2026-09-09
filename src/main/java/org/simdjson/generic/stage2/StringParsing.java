@@ -109,6 +109,14 @@ public final class StringParsing {
      * {@code jsoncharutils::codepoint_to_utf8}; surrogates are assumed handled separately.
      */
     private static int codepointToUtf8(int cp, MemorySegment dst, long off) {
+        // C++ takes a uint32_t here. hex_to_u32_nocheck sets all high 16 bits when any of the
+        // four digits is not hex, so an invalid backslash-u escape arrives as 0xFFFFFFFF, i.e.
+        // -1 as a Java int. Treating that as signed would satisfy `cp <= 0x7F` and write a byte
+        // instead of failing; reject anything negative or beyond the Unicode range exactly as
+        // the C++ `cp <= 0x10FFFF` guard (with an unsigned cp) does.
+        if (cp < 0 || cp > 0x10FFFF) {
+            return 0;
+        }
         if (cp <= 0x7F) {
             dst.set(BYTE, off, (byte) cp);
             return 1;

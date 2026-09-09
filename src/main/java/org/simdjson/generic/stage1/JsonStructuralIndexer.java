@@ -154,6 +154,10 @@ public final class JsonStructuralIndexer {
         indexer.writeAt((int) (n + 2), 0);
         // A valid JSON file cannot have zero structural indexes - we should have found something.
         if (n == 0) {
+            // C++ returns EMPTY with n_structural_indexes already 0. Publish the count here too,
+            // otherwise a stale non-zero count makes document_stream's next_batch_start() re-derive
+            // the previous boundary and the same batch is re-parsed forever.
+            setNStructuralIndexesCallback.set(0);
             return ErrorCode.EMPTY;
         }
         if ((long) indexer.readAt((int) (n - 1)) > len) {
@@ -183,8 +187,12 @@ public final class JsonStructuralIndexer {
                     // incomplete, it's too big to parse.
                     return ErrorCode.CAPACITY;
                 } else {
-                    // It is possible that the document could be parsed, we just had a lot of white space.
-                    finalN = 0;
+                    // It is possible that the document could be parsed, we just had a lot of
+                    // white space. The count must be set to 0 so that document_stream's
+                    // next_batch_start() advances past this batch (slot 0 holds the resume
+                    // offset); otherwise the same bytes are re-parsed forever. Mirrors the
+                    // C++ `parser.n_structural_indexes = 0; return EMPTY;`.
+                    setNStructuralIndexesCallback.set(0);
                     return ErrorCode.EMPTY;
                 }
             }
@@ -202,6 +210,10 @@ public final class JsonStructuralIndexer {
             // This next line is critical, do not change it unless you understand what you are doing.
             indexer.writeAt((int) finalN, len);
             if (finalN == 0) {
+                // Tolerate an unclosed string / trailing garbage at the very end. The count must
+                // be published (0) so document_stream's next_batch_start() reads the boundary
+                // written above instead of looping on the same batch.
+                setNStructuralIndexesCallback.set(0);
                 return ErrorCode.EMPTY;
             }
         } else if (partial == Stage1Mode.JSON_SEQUENCE_PARTIAL) {
@@ -243,6 +255,7 @@ public final class JsonStructuralIndexer {
             indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
             indexer.writeAt((int) finalN, len);
             if (finalN == 0) {
+                setNStructuralIndexesCallback.set(0);
                 return ErrorCode.EMPTY;
             }
         } else if (partial == Stage1Mode.COMMA_DELIMITED_PARTIAL) {
@@ -280,6 +293,7 @@ public final class JsonStructuralIndexer {
             indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
             indexer.writeAt((int) finalN, len);
             if (finalN == 0) {
+                setNStructuralIndexesCallback.set(0);
                 return ErrorCode.EMPTY;
             }
         }

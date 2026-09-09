@@ -28,6 +28,16 @@ class Simd8Test {
         return out.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
     }
 
+    /**
+     * The all-lanes-set bitmask, i.e. {@code (1 << Simd8.SIZE) - 1}. {@code Simd8.SIZE} is the
+     * preferred species length, which is 16 on ARM (NEON) but 32 on x86 (AVX2) and 64 with
+     * AVX-512, so the arithmetic must be in {@code long} and special-case the full-width value
+     * (a shift by 64 is undefined and the 32-bit case overflows a narrow {@code int}).
+     */
+    private static long allLanesMask() {
+        return Simd8.SIZE >= 64 ? -1L : (1L << Simd8.SIZE) - 1;
+    }
+
     @Test
     void splatAndZero() {
         ByteVector ones = Simd8.splat(0xFF);
@@ -103,7 +113,7 @@ class Simd8Test {
         // compareToBitmask: differs from zero everywhere (bit mask all ones).
         ByteVector zero = Simd8.zero();
         long mask = Simd8.compareToBitmask(v, zero);
-        assertEquals((1L << Simd8.SIZE) - 1, mask);
+        assertEquals(allLanesMask(), mask);
         // equal everywhere -> no differing bits.
         assertEquals(0, Simd8.compareToBitmask(v, v));
     }
@@ -129,7 +139,7 @@ class Simd8Test {
 
     @Test
     void toBitmaskExtractsHighBitPerLane() {
-        int allOnes = (1 << Simd8.SIZE) - 1;
+        long allOnes = allLanesMask();
         // High bit set in every lane -> all mask bits set.
         assertEquals(allOnes, Simd8.toBitmask(Simd8.splat(0x80)));
         assertEquals(allOnes, Simd8.toBitmask(Simd8.splat(0xFF)));
@@ -141,10 +151,10 @@ class Simd8Test {
         for (int i = 0; i < Simd8.SIZE; i++) {
             data[i] = (byte) ((i % 2 == 0) ? 0x80 : 0x01);
         }
-        int expected = 0;
+        long expected = 0;
         for (int i = 0; i < Simd8.SIZE; i++) {
             if (i % 2 == 0) {
-                expected |= (1 << i);
+                expected |= (1L << i);
             }
         }
         assertEquals(expected, Simd8.toBitmask(Simd8.load(MemorySegment.ofArray(data), 0)));
@@ -152,7 +162,7 @@ class Simd8Test {
 
     @Test
     void getBitBitmaskMasksSingleBit() {
-        int allOnes = (1 << Simd8.SIZE) - 1;
+        long allOnes = allLanesMask();
         // Bit 7 = high bit of every lane.
         assertEquals(allOnes, Simd8.getBitBitmask(Simd8.splat(0x80), 7));
         assertEquals(0, Simd8.getBitBitmask(Simd8.splat(0x01), 7));

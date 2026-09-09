@@ -26,6 +26,17 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.2")
 }
 
+// ---------------------------------------------------------------------------
+// incubator.vector / module-path configuration
+// ---------------------------------------------------------------------------
+// The Vector API (jdk.incubator.vector) is a JDK module that is present in every
+// supported JDK, so --add-modules is always passed to the compiler and the test JVM
+// (the sources import the incubator API directly). The "with and without the
+// incubator.vector module" axis the issue asks for is the module-path vs classpath
+// configuration: by default the build compiles and tests against module-info.java
+// (module path), and CI additionally runs -Pjava.modularity.inferModulePath=false,
+// which makes Gradle ignore module-info.java and run everything on the classpath
+// (the plain-library-consumer setup).
 tasks.compileJava {
     options.compilerArgs.addAll(listOf("--add-modules=jdk.incubator.vector"))
 }
@@ -190,6 +201,82 @@ val benchTestTask = tasks.register<Test>("benchTest") {
     jvmArgs("--add-modules=jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED")
     dependsOn("jmhClasses", downloadBenchmarkData)
     shouldRunAfter(tasks.named("test"))
+}
+
+// ---------------------------------------------------------------------------
+// Coverage-guided fuzzing (Jazzer) — opt-in, separate source set
+// ---------------------------------------------------------------------------
+// The C++ project fuzzes its targets under libFuzzer/OSS-Fuzz (c++/fuzz/Fuzzing.md). The issue
+// asks for a "JVM fuzzer (Jazzer) or seeded random-test harness". The deterministic seeded
+// harness (SeededFuzzTest) is the default, always-on CI path (no extra dependency, reproducible,
+// and it works on JDK 25). Jazzer is offered as an *additional* coverage-guided run because it
+// finds input-dependent bugs a fixed corpus cannot, but it is deliberately isolated:
+//   * its own source set, so adding one @FuzzTest does not change the `test` task;
+//   * an external process on a non-modular classpath, because Jazzer's instrumentation is far
+//     more reliable off the module path;
+//   * an explicit `jazzerFuzz` task, because coverage-guided fuzzing is time-boxed and not a
+//     deterministic pass/fail check.
+val jazzerFuzz = sourceSets.create("jazzerFuzz") {
+    // Reuse the fuzz drivers (FuzzData/FuzzTargets) and add the Jazzer @FuzzTest entry points,
+    // which live outside src/test/java so the regular `test` task never sees the Jazzer imports.
+    java.srcDir("src/test/java/org/simdjson/fuzz")
+    java.srcDir("src/jazzerFuzz/java")
+    compileClasspath += sourceSets["main"].output + configurations["testCompileClasspath"]
+    runtimeClasspath += output + compileClasspath + sourceSets["main"].output
+}
+
+dependencies {
+    "jazzerFuzzImplementation"("com.code-intelligence:jazzer-junit:0.30.0")
+    "jazzerFuzzImplementation"("org.junit.jupiter:junit-jupiter:6.1.2")
+    "jazzerFuzzRuntimeOnly"("org.junit.platform:junit-platform-launcher:6.1.2")
+}
+
+tasks.named<JavaCompile>(jazzerFuzz.compileJavaTaskName) {
+    options.compilerArgs.addAll(listOf("--add-modules=jdk.incubator.vector"))
+}
+
+// The Jazzer JUnit runner fuzzes a single @FuzzTest method per JVM (and only replays the corpus
+// for the others), so one `Test` task would exercise just one target. A per-target `Test` task is
+// created instead, each forking its own JVM, and the aggregate `jazzerFuzz` runs them all so
+// every target actually fuzzes.
+val jazzerTargets = listOf(
+    "domParser", "onDemand", "ndjson", "minify", "minifyImpl",
+    "dumpAndPrint", "elementAccess", "pointerAndPath", "utf8", "padded"
+)
+
+val jazzerFuzzTask = tasks.register("jazzerFuzz") {
+    description = "Coverage-guided fuzzing with Jazzer, one JVM per target (opt-in, time-boxed)."
+    group = "verification"
+    // Not a hermetic check: time-boxed fuzzing, never up to date.
+    outputs.upToDateWhen { false }
+}
+
+jazzerTargets.forEach { target ->
+    val perTarget = tasks.register<Test>("jazzerFuzz${target.replaceFirstChar { it.uppercase() }}") {
+        description = "Coverage-guided fuzzing of the $target target."
+        group = "verification"
+        testClassesDirs = jazzerFuzz.output.classesDirs
+        classpath = jazzerFuzz.runtimeClasspath
+        useJUnitPlatform()
+        filter {
+            includeTestsMatching("org.simdjson.fuzz.JazzerTargets.$target")
+        }
+        jvmArgs(
+            "--add-modules=jdk.incubator.vector",
+            "--enable-native-access=ALL-UNNAMED",
+            "-XX:+EnableDynamicAgentLoading"
+        )
+        // Coverage-guided mode needs a wall-clock budget; each method caps itself with
+        // @FuzzTest(maxDuration) for the JUnit runner. maxDuration bounds total time but
+        // cannot interrupt one pathological input, so a JUnit method timeout is added as a hard
+        // backstop that keeps the aggregate task from ever hanging.
+        environment("JAZZER_FUZZ", "1")
+        systemProperty("junit.jupiter.execution.timeout.testable.method.default",
+            (findProperty("jazzer.methodTimeout") as String?) ?: "90s")
+        shouldRunAfter(tasks.named("test"))
+        outputs.upToDateWhen { false }
+    }
+    jazzerFuzzTask.configure { dependsOn(perTarget) }
 }
 
 // The benchmark sources reach into jdk.incubator.vector to report the effective lane width.

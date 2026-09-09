@@ -127,4 +127,65 @@ class JsonStructuralIndexerTest {
         assertEquals(ErrorCode.UTF8_ERROR, parser.stage1(MemorySegment.ofArray(bytes), bytes.length, Stage1Mode.REGULAR));
         parser.close();
     }
+
+    /**
+     * Invariant behind the document_stream infinite-loop fix: whenever stage 1 returns
+     * {@code EMPTY}, the published structural-index count MUST be 0. A stale non-zero count makes
+     * {@code document_stream::next_batch_start()} re-derive the previous boundary, so the same
+     * batch is re-parsed forever. Each mode is driven over inputs that reach stage 1's EMPTY
+     * early-return paths (whitespace-only batch, RS/comma separators, trailing unterminated
+     * garbage), covering the count-publishing sites the stream-level tests do not reach. A stale
+     * count is planted first, reproducing the exact state a previous batch leaves on the parser.
+     */
+    @Test
+    void emptyStageOneResultPublishesZeroStructuralIndexes() {
+        String[] inputs = {
+                // Note: a zero-length input returns EMPTY too, but that path is benign (the
+                // stream's `batch_start >= len` guard terminates it regardless of the count) and
+                // C++ likewise does not clear the count there, so it is intentionally excluded.
+                " ",                      // whitespace only
+                "\r\u0000" + "\n".repeat(70) + "6" + "\n".repeat(20) + "6", // all-whitespace batch
+                "\u001e  ",               // RS + whitespace (JSON sequence)
+                "\u001e\u001e\u001e",     // empty records
+                ", , , ",                 // comma separators only
+                "1 2 [3",                 // trailing unterminated garbage
+                "\f",                 // form feed (classified as an operator on x86)
+                "{\"a\":\"unterminated",  // unclosed string
+        };
+        for (Stage1Mode mode : Stage1Mode.values()) {
+            for (String input : inputs) {
+                byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
+                try (DomParserImpl parser = new DomParserImpl()) {
+                    assertEquals(ErrorCode.SUCCESS, parser.allocate(Math.max(256, bytes.length + 64), 8));
+                    // Plant a stale non-zero count, exactly the state document_stream is left in
+                    // after a previous batch. Stage 1 must clear it when it returns EMPTY, or the
+                    // stream re-parses this batch forever.
+                    parser.setNStructuralIndexes(7);
+                    ErrorCode code = parser.stage1(MemorySegment.ofArray(bytes), bytes.length, mode);
+                    // The invariant the document_stream loop depends on is specific to EMPTY
+                    // (the "no document in this batch, advance" signal): it must publish a zero
+                    // count. Hard errors (CAPACITY/UNCLOSED_STRING) may legitimately leave the
+                    // count set, as in C++ where sentinels are written before bailing out.
+                    if (code == ErrorCode.EMPTY) {
+                        assertEquals(0, parser.nStructuralIndexes(),
+                                "mode=" + mode + " returned EMPTY but left a stale count for "
+                                        + describe(input));
+                    }
+                }
+            }
+        }
+    }
+
+    private static String describe(String input) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < input.length() && i < 24; i++) {
+            char c = input.charAt(i);
+            if (c < 0x20 || c > 0x7E) {
+                sb.append(String.format("\\u%04x", (int) c));
+            } else {
+                sb.append(c);
+            }
+        }
+        return "\"" + sb + "\"";
+    }
 }

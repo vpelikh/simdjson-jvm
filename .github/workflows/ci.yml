@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: JDK ${{ matrix.java }} / ${{ matrix.configuration }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['25']
+        configuration: [module-path, classpath]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Show environment
+        run: |
+          java -version
+          ./gradlew --version
+
+      # Module path (default): module-info.java is honoured (the library resolves as the named
+      # module org.simdjson). Classpath: -Pjava.modularity.inferModulePath=false makes Gradle
+      # ignore module-info.java and put the library on the classpath, exercising the plain
+      # library-consumer setup the issue asks for ("build/test both with and without
+      # incubator.vector module"). --add-modules=jdk.incubator.vector is still passed in both
+      # modes, because the sources import the incubator API directly; the difference under test
+      # is module-path vs classpath resolution of org.simdjson itself.
+      - name: Build and test (${{ matrix.configuration }})
+        run: |
+          extra=""
+          if [ "${{ matrix.configuration }}" = "classpath" ]; then
+            extra="-Pjava.modularity.inferModulePath=false"
+          fi
+          ./gradlew --no-daemon build $extra
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.java }}-${{ matrix.configuration }}
+          path: build/reports/tests/test
+          if-no-files-found: ignore
+
+  # The public API must resolve on a plain classpath too (the common library-consumer setup),
+  # without module-info on the module path (the jar is consumed with -cp, not --module-path).
+  # --add-modules=jdk.incubator.vector is still required, because the public API's signatures
+  # mention the incubator Vector types and the sources import them directly.
+  jar-smoke:
+    name: JAR smoke (classpath)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble the jar
+        run: ./gradlew --no-daemon jar
+
+      - name: Parse a document from the built jar
+        run: |
+          cat > Smoke.java <<'EOF'
+          import org.simdjson.dom.DomParser;
+          import org.simdjson.dom.DomElement;
+
+          public class Smoke {
+              public static void main(String[] args) throws Exception {
+                  try (DomParser parser = new DomParser()) {
+                      DomElement root = parser.parse(new String(
+                              java.nio.file.Files.readAllBytes(java.nio.file.Path.of(args[0]))));
+                      System.out.println("statuses=" + root.atKey("statuses").getArray().size());
+                  }
+              }
+          }
+          EOF
+          jar=$(ls build/libs/*.jar | head -n1)
+          javac -cp "$jar" --add-modules jdk.incubator.vector Smoke.java
+          java -cp "$jar:." --add-modules jdk.incubator.vector Smoke c++/jsonexamples/twitter.json
+  # Opt-in coverage-guided fuzzing. Not part of the required pass/fail matrix (it is time-boxed
+  # and non-hermetic), but exercised on every push so a real crash is surfaced early. The fuzz
+  # step is marked continue-on-error so a found crash does NOT fail the workflow, but the crash
+  # artifacts are still uploaded (keyed to the step outcome, not the job's, which stays success).
+  jazzer:
+    name: Jazzer (coverage-guided fuzzing)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run the bounded Jazzer fuzz session
+        id: fuzz
+        continue-on-error: true
+        run: ./gradlew --no-daemon jazzerFuzz
+
+      - name: Upload crash artifacts
+        if: steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jazzer-crashes
+          path: |
+            crash-*
+            .cifuzz-corpus
+          if-no-files-found: ignore
