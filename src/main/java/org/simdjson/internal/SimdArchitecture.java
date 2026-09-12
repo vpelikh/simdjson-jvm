@@ -22,6 +22,13 @@ public final class SimdArchitecture {
     /** Whether the current host is a 64-bit ARM (aarch64/arm64). */
     private static volatile BooleanSupplier arm64Probe = SimdArchitecture::detectArm64FromSystem;
 
+    /**
+     * The resolved architecture flag. {@link #isArm64()} is on the stage-1 hot path (once per
+     * classify chunk), so it reads this field instead of re-querying {@code os.arch} through the
+     * probe every call. Kept in sync by {@link #withOverride} / {@link #restoreDefault}.
+     */
+    private static volatile boolean arm64 = detectArm64FromSystem();
+
     private SimdArchitecture() {
         // no instantiation
     }
@@ -32,7 +39,7 @@ public final class SimdArchitecture {
      * @return {@code true} for 64-bit ARM, {@code false} for x86/x64 (the westmere/haswell path)
      */
     public static boolean isArm64() {
-        return arm64Probe.getAsBoolean();
+        return arm64;
     }
 
     /**
@@ -43,6 +50,7 @@ public final class SimdArchitecture {
      */
     public static void withOverride(BooleanSupplier probe) {
         arm64Probe = Objects.requireNonNull(probe, "probe");
+        arm64 = arm64Probe.getAsBoolean();
     }
 
     /**
@@ -50,6 +58,7 @@ public final class SimdArchitecture {
      */
     public static void restoreDefault() {
         arm64Probe = SimdArchitecture::detectArm64FromSystem;
+        arm64 = detectArm64FromSystem();
     }
 
     private static boolean detectArm64FromSystem() {
