@@ -1,5 +1,6 @@
 package org.simdjson.generic.stage1;
 
+
 import org.simdjson.vector.Simd8;
 import org.simdjson.vector.Simd8x64;
 
@@ -146,6 +147,31 @@ public final class Utf8Lookup4 {
             }
             this.prevIncomplete = isIncomplete(input.chunk(n - 1));
             this.prevInputBlock = input.chunk(n - 1);
+        }
+    }
+
+    /**
+     * Check the next block given a precomputed "any high bit set" mask. When the mask is zero
+     * (pure ASCII, the overwhelmingly common case in JSON) this is a single scalar check and no
+     * vector value crosses a call boundary. Otherwise the chunks are loaded and the full
+     * per-chunk validation is run.
+     *
+     * @param anyHigh mask with one bit per block byte, set where the byte has its high bit set
+     */
+    public void checkNextAscii(long anyHigh, MemorySegment block, long offset) {
+        if (anyHigh == 0L) {
+            this.error = Simd8.or(this.error, prevIncomplete);
+        } else {
+            ByteVector prev = prevInputBlock;
+            ByteVector last = prev;
+            for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
+                ByteVector c = Simd8.load(block, offset + (long) i * Simd8.SIZE);
+                checkUtf8Bytes(c, prev);
+                prev = c;
+                last = c;
+            }
+            this.prevIncomplete = isIncomplete(last);
+            this.prevInputBlock = last;
         }
     }
 

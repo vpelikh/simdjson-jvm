@@ -1,5 +1,6 @@
 package org.simdjson.generic.stage1;
 
+
 /**
  * Scans for escape characters in JSON, taking care with multiple backslashes
  * ({@code \\n} vs. {@code \n}).
@@ -57,7 +58,29 @@ public final class JsonEscapeScanner {
         return new EscapedAndEscape(escaped, escape);
     }
 
-    private long nextEscapedWithoutBackslashes() {
+    /**
+     * The escaped-character mask for this block, without materializing the {@link EscapedAndEscape}
+     * record. Small and scalar so it stays inlined at call sites that hold their SIMD chunks as
+     * locals.
+     *
+     * @param backslash mask of the characters that can escape others
+     * @return the mask of escaped characters
+     */
+    public long nextEscaped(long backslash) {
+        if (backslash == 0) {
+            long escaped = this.nextIsEscaped;
+            this.nextIsEscaped = 0;
+            return escaped;
+        }
+        long escapeAndTerminalCode = nextEscapeAndTerminalCode(backslash & ~this.nextIsEscaped);
+        long escaped = escapeAndTerminalCode ^ (backslash | this.nextIsEscaped);
+        long escape = escapeAndTerminalCode & backslash;
+        this.nextIsEscaped = escape >>> 63;
+        return escaped;
+    }
+
+    /** The escaped mask for an all-zero backslash block (kept for the inline fast path). */
+    public long nextEscapedWithoutBackslashes() {
         long escaped = this.nextIsEscaped;
         this.nextIsEscaped = 0;
         return escaped;

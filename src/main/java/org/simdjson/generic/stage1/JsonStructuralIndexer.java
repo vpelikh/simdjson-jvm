@@ -2,7 +2,11 @@ package org.simdjson.generic.stage1;
 
 import org.simdjson.ErrorCode;
 import org.simdjson.internal.Stage1Mode;
+import org.simdjson.vector.Simd8;
+import org.simdjson.internal.SimdArchitecture;
 import org.simdjson.vector.Simd8x64;
+
+import jdk.incubator.vector.ByteVector;
 
 import java.lang.foreign.MemorySegment;
 
@@ -29,9 +33,6 @@ public final class JsonStructuralIndexer {
     private final JsonScanner scanner = new JsonScanner();
     private final Utf8Lookup4 checker = new Utf8Lookup4();
     private final BitIndexer indexer;
-
-    /** A single reusable block, reloaded in place for every 64-byte step (see {@link #step}). */
-    private final Simd8x64 in = Simd8x64.allocate();
 
     /** The previous block's structural bitmask (output from the last {@link #next}). */
     private long prevStructurals;
@@ -102,24 +103,34 @@ public final class JsonStructuralIndexer {
      * Scan one 64-byte block starting at {@code offset} in {@code block}. Mirrors {@code step<64>}.
      */
     private void step(MemorySegment block, long offset, BufBlockReader reader) {
-        // Reuse one block across the sweep and point it straight at buf[offset, offset+64).
-        in.loadInto(block, offset);
-        JsonBlock theBlock = scanner.next(in);
-        next(in, theBlock, reader.blockIndex());
+        long backslash = 0, quoteRaw = 0, whitespace = 0, op = 0, unescaped = 0, anyHigh = 0;
+        final boolean arm64 = SimdArchitecture.isArm64();
+        for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
+            long sh = (long) i * Simd8.SIZE;
+            ByteVector c = Simd8.load(block, offset + sh);
+            backslash |= Simd8.eqMask(c, Simd8.SPLAT_BACKSLASH) << sh;
+            quoteRaw |= Simd8.eqMask(c, Simd8.SPLAT_QUOTE) << sh;
+            whitespace |= JsonCharacterBlock.classifyHaswellWhitespaceChunk(c) << sh;
+            op |= (arm64 ? JsonCharacterBlock.arm64OpChunk(c) : JsonCharacterBlock.haswellOpChunk(c)) << sh;
+            unescaped |= Simd8.controlToBitmask(c) << sh;
+            anyHigh |= Simd8.highBit(c) << sh;
+        }
+        long escaped = scanner.escaped(backslash);
+        long quote = quoteRaw & ~escaped;
+        long inString = scanner.finishInString(quote);
+        checker.checkNextAscii(anyHigh, block, offset);
+        long nonquoteScalar = ~(op | whitespace) & ~quote;
+        long result = nonquoteScalar << 1 | prevScalar;
+        prevScalar = nonquoteScalar >>> 63;
+        long structuralStart = (op | ((nonquoteScalar | quote) & ~result)) & ~(inString ^ quote);
+        indexer.write(reader.blockIndex() - 64, prevStructurals);
+        prevStructurals = structuralStart;
+        unescapedCharsError |= unescaped & inString;
         reader.advance();
     }
 
-    /**
-     * Process a scanned block: output the previous block's structurals, cache the current
-     * block's, and accumulate the unescaped-control-character error.
-     */
-    private void next(Simd8x64 in, JsonBlock block, long idx) {
-        long unescaped = in.lteq(0x1F); // bytes <= 0x1F are potential unescaped control chars
-        checker.checkNextInput(in);
-        indexer.write(idx - 64, prevStructurals); // output *last* iteration's structurals
-        prevStructurals = block.structuralStart();
-        unescapedCharsError |= block.nonQuoteInsideString(unescaped);
-    }
+    /** The scanner's scalar fusion carry (mirrors the C++ {@code prev_scalar}). */
+    private long prevScalar;
 
     /**
      * Finish the index scan: write the final iteration's structurals, validate the scanner

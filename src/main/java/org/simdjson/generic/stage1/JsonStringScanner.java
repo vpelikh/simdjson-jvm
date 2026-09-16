@@ -53,6 +53,24 @@ public final class JsonStringScanner {
         return new JsonStringBlock(escaped, quote, inString);
     }
 
+    /** The escaped-character mask for the given backslash mask (delegates to the escape scanner). */
+    public long escaped(long backslash) {
+        return escapeScanner.nextEscaped(backslash);
+    }
+
+    /**
+     * Scalar tail for callers that computed {@code quote} inline: apply the in-string prefix
+     * state and carry it to the next block.
+     *
+     * @param quote the real-quote mask
+     * @return the in-string mask
+     */
+    long finish(long quote) {
+        final long inString = BitManipulation.prefixXor(quote) ^ prevInString;
+        prevInString = inString >> 63;
+        return inString;
+    }
+
     /**
      * Whether a string is unclosed at the end of the scanned blocks.
      *

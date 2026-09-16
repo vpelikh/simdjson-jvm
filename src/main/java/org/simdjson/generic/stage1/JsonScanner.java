@@ -43,6 +43,16 @@ public final class JsonScanner {
         return new JsonBlock(strings, characters, followsNonquoteScalar);
     }
 
+    /** The escaped-character mask for a backslash mask (delegates to the string scan state). */
+    public long escaped(long backslash) {
+        return stringScanner.escaped(backslash);
+    }
+
+    /** Apply the in-string prefix state for a quote mask computed inline. */
+    public long finishInString(long quote) {
+        return stringScanner.finish(quote);
+    }
+
     /**
      * Whether a string is unclosed at the end of the scanned blocks.
      *

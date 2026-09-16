@@ -1,5 +1,7 @@
 package org.simdjson.generic.stage1;
 
+
+
 import org.simdjson.internal.SimdArchitecture;
 import org.simdjson.vector.Simd8;
 import org.simdjson.vector.Simd8x64;
@@ -111,10 +113,33 @@ public record JsonCharacterBlock(long whitespace, long op) {
         return new JsonCharacterBlock(whitespaceMask, opMask);
     }
 
-    /** Compute one chunk's whitespace bitmask using the westmere/haswell table (== arm64 set). */
-    private static long classifyHaswellWhitespaceChunk(ByteVector chunk) {
+    /**
+     * Compute one chunk's whitespace bitmask (westmere/haswell table; the arm64 set is identical).
+     * Kept tiny and self-contained so that callers holding {@link ByteVector} chunks in locals can
+     * keep this consumer inlined and avoid heap-materializing the vector.
+     */
+    public static long classifyHaswellWhitespaceChunk(ByteVector chunk) {
         ByteVector wsLookup = Simd8.lookup16(WS_TABLE_VEC, chunk);
         return Simd8.eqToBitmask(wsLookup, chunk);
+    }
+
+    /** One chunk's haswell-kernel operator bitmask (the {@code | 0x20} low-nibble trick). */
+    public static long haswellOpChunk(ByteVector chunk) {
+        ByteVector opLookup = Simd8.lookup16(OP_TABLE_VEC, chunk);
+        ByteVector curlified = Simd8.or(chunk, Simd8.SPLAT_0x20);
+        return Simd8.eqToBitmask(curlified, opLookup);
+    }
+
+    /** One chunk's operator bitmask, dispatching to the host's kernel. */
+    public static long opChunk(ByteVector chunk) {
+        return SimdArchitecture.isArm64() ? arm64OpChunk(chunk) : haswellOpChunk(chunk);
+    }
+
+    /** One chunk's arm64-kernel operator bitmask ({@code op_table[(byte+3)>>>4] == byte}). */
+    public static long arm64OpChunk(ByteVector chunk) {
+        ByteVector index = Simd8.wrappingAdd(chunk, Simd8.SPLAT_3);
+        ByteVector opLookup = Simd8.lookup16HighNibble(ARM64_OP_TABLE_VEC, index);
+        return Simd8.eqToBitmask(opLookup, chunk);
     }
 
     /**

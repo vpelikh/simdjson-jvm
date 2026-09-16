@@ -1,5 +1,7 @@
 package org.simdjson.vector;
 
+
+
 import jdk.incubator.vector.ByteVector;
 import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
@@ -298,6 +300,28 @@ public final class Simd8 {
      */
     public static long eqToBitmask(ByteVector a, ByteVector b) {
         return a.compare(VectorOperators.EQ, b).toLong();
+    }
+
+    /**
+     * Pack the per-lane result of unsigned {@code a <= 0x1F} into a bitmask (one bit per lane).
+     * The unsigned test is done without materializing a bound vector by biasing with 0x80.
+     * Small and self-contained so vector-API consumers can stay inlined.
+     */
+    public static long controlToBitmask(ByteVector a) {
+        ByteVector biased = a.lanewise(VectorOperators.XOR, (byte) 0x80);
+        return biased.compare(VectorOperators.LT, (byte) (0x20 ^ 0x80)).toLong();
+    }
+
+    /**
+     * Bitwise {@code a & b} after broadcasting {@code b}, kept tiny for inlining.
+     */
+    public static long eqMask(ByteVector a, ByteVector s) {
+        return a.compare(VectorOperators.EQ, s).toLong();
+    }
+
+    /** Pack each lane's high (sign) bit into a bitmask (used for the ASCII test without a bound). */
+    public static long highBit(ByteVector a) {
+        return a.compare(VectorOperators.LT, (byte) 0).toLong();
     }
 
     /**
