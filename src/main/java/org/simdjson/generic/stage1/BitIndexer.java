@@ -1,6 +1,10 @@
 package org.simdjson.generic.stage1;
 
 import org.simdjson.internal.SimdArchitecture;
+import org.simdjson.vector.Simd8;
+
+import jdk.incubator.vector.ByteVector;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -27,6 +31,17 @@ public final class BitIndexer {
     /** The live bit word being flattened by the current {@link #write} call. */
     private long worker;
 
+    /**
+     * Byte-positions {@code 0..63} used by the compress-based fast path (mirrors the C++
+     * icelake constant {@code _mm512_set_epi32(0x3f3e...00)}). Non-null only when the host's
+     * preferred species has 64 lanes, where {@link ByteVector#compress} maps to a hardware
+     * {@code vpcompressb}.
+     */
+    private final ByteVector positions;
+
+    /** One compress-path store is 16 ints = 64 bytes; up to four (64 positions) are issued. */
+    private static final int COMPRESS_STORE_BYTES = 64;
+
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
 
     /**
@@ -42,6 +57,15 @@ public final class BitIndexer {
         this.segment = segment;
         this.tail = 0;
         this.arm64 = arm64;
+        if (Simd8.SIZE == 64) {
+            byte[] pos = new byte[64];
+            for (int i = 0; i < 64; i++) {
+                pos[i] = (byte) i;
+            }
+            this.positions = ByteVector.fromArray(Simd8.species(), pos, 0);
+        } else {
+            this.positions = null;
+        }
     }
 
     /** The number of structural indexes written so far. */
@@ -145,6 +169,14 @@ public final class BitIndexer {
             return;
         }
         int cnt = Long.bitCount(bits);
+        // Compress-based path (the C++ icelake bit_indexer::write). It issues whole 16-int stores,
+        // so it needs up to 64 spare slots; only take it when the remaining buffer covers the
+        // widest store (the tail of a document falls back to the scalar path below).
+        if (positions != null
+                && (long) tail * 4 + 4L * COMPRESS_STORE_BYTES <= segment.byteSize()) {
+            tail += Simd8.writeCompressedIndexes(positions, bits, idx, segment, (long) tail * 4);
+            return;
+        }
         // Mirrors the C++ write(): reverse once up front on arm64 (SIMDJSON_PREFER_REVERSE_BITS),
         // then the stepped chain mutates the live word in place (a field here playing the role of
         // the C++ by-reference uint64_t& local).

@@ -3,6 +3,7 @@ package org.simdjson.vector;
 
 
 import jdk.incubator.vector.ByteVector;
+import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorShuffle;
@@ -452,11 +453,43 @@ public final class Simd8 {
     }
 
     /**
+     * Write the byte-positions {@code 0..63} selected by {@code mask}, plus {@code base}, into
+     * {@code out} at {@code outOffset} as 32-bit ints. Vector API form of the C++ icelake
+     * {@code bit_indexer::write} ({@code _mm512_maskz_compress_epi8} + {@code vpmovzxbd}). Writes
+     * in whole 16-int (64-byte) stores; lanes past the popcount receive a non-structural value and
+     * must be covered by spare buffer slots. Returns the number of indexes written.
+     */
+    public static int writeCompressedIndexes(ByteVector source, long mask, long base,
+                                             MemorySegment out, long outOffset) {
+        VectorMask<Byte> keep = VectorMask.fromLong(SP, mask);
+        ByteVector packed = source.compress(keep);
+        int count = (int) keep.trueCount();
+        IntVector v0 = (IntVector) packed.convertShape(VectorOperators.ZERO_EXTEND_B2I, INT_16, 0);
+        v0.add((int) base).intoMemorySegment(out, outOffset, ByteOrder.nativeOrder());
+        if (count > 16) {
+            IntVector v1 = (IntVector) packed.convertShape(VectorOperators.ZERO_EXTEND_B2I, INT_16, 1);
+            v1.add((int) base).intoMemorySegment(out, outOffset + 64, ByteOrder.nativeOrder());
+            if (count > 32) {
+                IntVector v2 = (IntVector) packed.convertShape(VectorOperators.ZERO_EXTEND_B2I, INT_16, 2);
+                v2.add((int) base).intoMemorySegment(out, outOffset + 128, ByteOrder.nativeOrder());
+                if (count > 48) {
+                    IntVector v3 = (IntVector) packed.convertShape(VectorOperators.ZERO_EXTEND_B2I, INT_16, 3);
+                    v3.add((int) base).intoMemorySegment(out, outOffset + 192, ByteOrder.nativeOrder());
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
      * The Vector API species backing this helper surface.
      */
     public static VectorSpecies<Byte> species() {
         return SP;
     }
+
+    /** The 16-lane int species used by the compress-based index write. */
+    private static final VectorSpecies<Integer> INT_16 = IntVector.SPECIES_512;
 
     private static ByteVector maskToBytes(VectorMask<Byte> mask) {
         // blend() sets each masked lane to 0xFF and each unmasked lane to 0x00
