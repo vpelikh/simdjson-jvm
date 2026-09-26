@@ -259,9 +259,10 @@ public final class DomParserImpl implements AutoCloseable {
      */
     public int parseString(MemorySegment src, long srcOffset, MemorySegment dst, long dstOffset,
                            boolean allowReplacement) {
-        long len = StringParsing.parseStringBody(
-                src.asSlice(srcOffset), dst.asSlice(dstOffset), allowReplacement);
-        return len < 0 ? -1 : (int) (dstOffset + len);
+        // Pass the offsets straight through: asSlice would allocate a view object per string.
+        // parseString already returns an absolute position within dst, so no dstOffset re-add.
+        long end = StringParsing.parseString(src, srcOffset, dst, dstOffset, allowReplacement);
+        return end < 0 ? -1 : (int) end;
     }
 
     /**
