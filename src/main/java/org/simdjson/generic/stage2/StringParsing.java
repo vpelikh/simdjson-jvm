@@ -383,26 +383,5 @@ public final class StringParsing {
         }
     }
 
-    /**
-     * Unescape a string body in {@code src} (starting just after the opening quote, terminated by
-     * an unescaped quote) into {@code dst}. Port of the C++ {@code parse_string} entry used by
-     * {@code TapeBuilder}.
-     *
-     * @param src   the string source {@link MemorySegment}, readable for at least
-     *              {@code srcLen + SIMDJSON_PADDING} padded bytes
-     * @param dst   the destination segment, writable for at least {@code srcLen + SIMDJSON_PADDING} bytes
-     * @param allowReplacement whether invalid unicode is replaced by U+FFFD
-     * @return the number of bytes written to {@code dst} (position just past the final close quote),
-     *         or {@code -1} on an invalid escape
-     */
-    public static long parseStringBody(MemorySegment src, MemorySegment dst, boolean allowReplacement) {
-        return parseString(src, 0, dst, 0, allowReplacement);
-    }
 
-    /**
-     * Wobbly variant of {@link #parseStringBody}: invalid unicode is replaced rather than rejected.
-     */
-    public static long parseWobblyStringBody(MemorySegment src, MemorySegment dst) {
-        return parseWobblyString(src, 0, dst, 0);
-    }
 }

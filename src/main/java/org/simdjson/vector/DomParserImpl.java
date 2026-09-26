@@ -281,9 +281,9 @@ public final class DomParserImpl implements AutoCloseable {
      */
     public int parseStringSafe(MemorySegment src, long srcOffset, MemorySegment dst, long dstOffset,
                                boolean allowReplacement, long bufEnd) {
-        long len = StringParsing.parseStringSafe(
-                src.asSlice(srcOffset), 0, dst.asSlice(dstOffset), 0, allowReplacement, bufEnd - srcOffset);
-        return len < 0 ? -1 : (int) (dstOffset + len);
+        // Offsets are passed straight through: asSlice would allocate a view per string.
+        long end = StringParsing.parseStringSafe(src, srcOffset, dst, dstOffset, allowReplacement, bufEnd);
+        return end < 0 ? -1 : (int) end;
     }
 
     /**
@@ -299,9 +299,8 @@ public final class DomParserImpl implements AutoCloseable {
      *         {@code dst}), or {@code -1} on error
      */
     public int parseWobblyString(MemorySegment src, long srcOffset, MemorySegment dst, long dstOffset) {
-        long len = StringParsing.parseWobblyStringBody(
-                src.asSlice(srcOffset), dst.asSlice(dstOffset));
-        return len < 0 ? -1 : (int) (dstOffset + len);
+        long end = StringParsing.parseWobblyString(src, srcOffset, dst, dstOffset);
+        return end < 0 ? -1 : (int) end;
     }
 
     /**
