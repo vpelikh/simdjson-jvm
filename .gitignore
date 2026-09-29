@@ -54,3 +54,6 @@ out/
 # Jazzer / libFuzzer artifacts (opt-in `jazzerFuzz` task)
 .cifuzz-corpus/
 crash-*
+
+# Git worktrees (local experiment checkouts)
+.worktrees/

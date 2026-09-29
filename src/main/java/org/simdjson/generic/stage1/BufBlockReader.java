@@ -9,7 +9,8 @@ import java.lang.foreign.MemorySegment;
  * ({@code src/generic/stage1/buf_block_reader.h}). It drives the SIMD (Vector API)
  * stage-1 kernels, which process fixed-size blocks followed by a space-padded remainder.
  *
- * <p>It yields {@code stepSize}-byte {@link #fullBlock()} chunks followed by exactly one
+ * <p>It yields {@code stepSize}-byte blocks (see {@link #buf()} / {@link #blockOffset()})
+ * followed by exactly one
  * {@link #getRemainder(MemorySegment)} block padded with spaces ({@code 0x20}). If the length is an
  * exact multiple of {@code stepSize}, there are zero full blocks and one remainder block of
  * exactly {@code stepSize} bytes with no padding. A zero-length input produces no effective
@@ -51,11 +52,6 @@ public final class BufBlockReader {
     /** Whether there is another full block available. */
     public boolean hasFullBlock() {
         return idx < lenMinusStep;
-    }
-
-    /** The next full block, starting at {@link #blockIndex()}. */
-    public MemorySegment fullBlock() {
-        return buf.asSlice(idx, stepSize);
     }
 
     /**
