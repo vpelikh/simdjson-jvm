@@ -103,12 +103,22 @@ public final class Utf8Lookup4 {
     private ByteVector prevIncomplete;
 
     /**
+     * {@code true} when {@link #prevIncomplete} may be nonzero. C++ folds {@code prev_incomplete}
+     * into {@code error} on every ASCII block with a single register {@code or} (free); in Java the
+     * equivalent {@code Simd8.or} is a non-intrinsic vector op (the fields prevent the intrinsic
+     * from binding), so skipping it when there is nothing to fold removes that cost on all-ASCII
+     * input without changing behavior.
+     */
+    private boolean prevIncompleteSet;
+
+    /**
      * Create an empty UTF-8 checker.
      */
     public Utf8Lookup4() {
         this.error = Simd8.zero();
         this.prevInputBlock = Simd8.zero();
         this.prevIncomplete = Simd8.zero();
+        this.prevIncompleteSet = false;
     }
 
     /**
@@ -138,7 +148,9 @@ public final class Utf8Lookup4 {
      */
     public void checkNextInput(Simd8x64 input) {
         if (input.isAscii()) {
-            this.error = Simd8.or(this.error, prevIncomplete);
+            if (prevIncompleteSet) {
+                this.error = Simd8.or(this.error, prevIncomplete);
+            }
         } else {
             int n = Simd8x64.NUM_CHUNKS;
             for (int i = 0; i < n; i++) {
@@ -146,6 +158,7 @@ public final class Utf8Lookup4 {
                 checkUtf8Bytes(input.chunk(i), prev);
             }
             this.prevIncomplete = isIncomplete(input.chunk(n - 1));
+            this.prevIncompleteSet = true;
             this.prevInputBlock = input.chunk(n - 1);
         }
     }
@@ -160,7 +173,9 @@ public final class Utf8Lookup4 {
      */
     public void checkNextAscii(long anyHigh, MemorySegment block, long offset) {
         if (anyHigh == 0L) {
-            this.error = Simd8.or(this.error, prevIncomplete);
+            if (prevIncompleteSet) {
+                this.error = Simd8.or(this.error, prevIncomplete);
+            }
         } else {
             ByteVector prev = prevInputBlock;
             ByteVector last = prev;
@@ -171,6 +186,7 @@ public final class Utf8Lookup4 {
                 last = c;
             }
             this.prevIncomplete = isIncomplete(last);
+            this.prevIncompleteSet = true;
             this.prevInputBlock = last;
         }
     }
