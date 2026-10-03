@@ -158,7 +158,7 @@ public final class Utf8Lookup4 {
                 checkUtf8Bytes(input.chunk(i), prev);
             }
             this.prevIncomplete = isIncomplete(input.chunk(n - 1));
-            this.prevIncompleteSet = true;
+            this.prevIncompleteSet = Simd8.anyBitSet(this.prevIncomplete);
             this.prevInputBlock = input.chunk(n - 1);
         }
     }
@@ -186,7 +186,7 @@ public final class Utf8Lookup4 {
                 last = c;
             }
             this.prevIncomplete = isIncomplete(last);
-            this.prevIncompleteSet = true;
+            this.prevIncompleteSet = Simd8.anyBitSet(this.prevIncomplete);
             this.prevInputBlock = last;
         }
     }
