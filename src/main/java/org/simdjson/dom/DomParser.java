@@ -5,12 +5,10 @@ import org.simdjson.PaddedInput;
 import org.simdjson.PaddedStringView;
 import org.simdjson.SimdjsonError;
 import org.simdjson.StreamFormat;
-import org.simdjson.internal.PaddedBufferAllocator;
 import org.simdjson.internal.SimdjsonConstants;
 import org.simdjson.internal.TapeRef;
 import org.simdjson.vector.DomParserImpl;
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
@@ -46,10 +44,16 @@ public final class DomParser implements AutoCloseable {
     /** The parser-owned document, overwritten on each parse. */
     private final Document doc = new Document();
 
-    /** Owning arena for the loaded padded buffer used by {@code realloc_if_needed} parsing. */
-    private Arena arena;
-
-    /** The loaded (copied) padded buffer, reused across parses that request padding. */
+    /**
+     * The loaded (copied) padded buffer, reused across parses that request padding.
+     *
+     * <p>Backed by a heap {@code byte[]} ({@link MemorySegment#ofArray}) rather than an
+     * arena-allocated segment: the stage-2 walk does a guarded byte read per token, and
+     * those are markedly cheaper against a heap segment, so parsing a document copied for padding
+     * is several percent faster. The buffer is only ever handed to the SIMD/tape code as a
+     * {@link MemorySegment}, so the backing kind is an implementation detail; the zero padding
+     * (which the vector/scalar tail reads rely on) comes from the zero-initialized array.
+     */
     private MemorySegment loadedBytes;
 
     /** Capacity of the {@code loadedBytes} buffer. */
@@ -253,12 +257,18 @@ public final class DomParser implements AutoCloseable {
         if (reallocIfNeeded) {
             // Make sure we have enough capacity to copy len bytes.
             if (loadedBytes == null || loadedBytesCapacity < len) {
-                ensureArena();
-                MemorySegment buffer = PaddedBufferAllocator.allocatePaddedBuffer(arena, len);
-                if (buffer == null || buffer == MemorySegment.NULL) {
-                    throw new SimdjsonError(ErrorCode.MEMALLOC);
+                // Heap-backed padded buffer (see loadedBytes); zero-initialized array supplies the
+                // SIMDJSON_PADDING zero tail the scanners read past len.
+                long total;
+                try {
+                    total = Math.addExact(len, SimdjsonConstants.SIMDJSON_PADDING);
+                } catch (ArithmeticException overflow) {
+                    throw new SimdjsonError(ErrorCode.CAPACITY);
                 }
-                loadedBytes = buffer;
+                if (total > Integer.MAX_VALUE - 8) {
+                    throw new SimdjsonError(ErrorCode.CAPACITY);
+                }
+                loadedBytes = MemorySegment.ofArray(new byte[(int) total]);
                 loadedBytesCapacity = len;
             }
             MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, offset, loadedBytes, ValueLayout.JAVA_BYTE, 0, len);
@@ -323,13 +333,6 @@ public final class DomParser implements AutoCloseable {
             implementation = new DomParserImpl();
         }
         return implementation.allocate(capacity, maxDepth);
-    }
-
-    private Arena ensureArena() {
-        if (arena == null) {
-            arena = Arena.ofConfined();
-        }
-        return arena;
     }
 
     /** The backend parser implementation (package-private, for {@link DomDocumentStream}). */
@@ -442,10 +445,6 @@ public final class DomParser implements AutoCloseable {
         if (implementation != null) {
             implementation.close();
             implementation = null;
-        }
-        if (arena != null) {
-            arena.close();
-            arena = null;
         }
         loadedBytes = null;
         loadedBytesCapacity = 0;
