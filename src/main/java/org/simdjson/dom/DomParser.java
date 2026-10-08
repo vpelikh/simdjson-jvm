@@ -248,8 +248,75 @@ public final class DomParser implements AutoCloseable {
         return parseSegmentIntoTarget(doc, segment, offset, len, reallocIfNeeded);
     }
 
+    /**
+     * Parse a JSON document from a buffer that is <em>not</em> padded, without copying it, and
+     * return its root element.
+     *
+     * <p>Port of {@code parser::parse_unpadded}. Like
+     * {@link #parse(byte[], int, int, boolean) parse(buf, offset, len, false)} it parses in place
+     * (no padded copy), but it also tells the implementation that the buffer is <em>not</em>
+     * padded so stage 2 avoids reading past {@code offset + len} (bounded string unescaping,
+     * padded copies for near-the-end numbers, length-aware atoms). The caller must only guarantee
+     * {@code len} readable bytes at {@code offset}; stage 1 reads are already bounded by the
+     * block reader.
+     *
+     * @param buf the UTF-8 JSON bytes
+     * @param offset the start of the JSON content within {@code buf}
+     * @param len the length of the JSON content
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parseUnpadded(byte[] buf, int offset, int len) {
+        Objects.requireNonNull(buf, "buf");
+        if (offset < 0 || len < 0 || offset > buf.length - len) {
+            throw new IndexOutOfBoundsException("range [" + offset + ", " + (offset + len)
+                    + ") out of bounds for byte[" + buf.length + "]");
+        }
+        return parseSegmentIntoTarget(doc, MemorySegment.ofArray(buf), offset, len, false, true);
+    }
+
+    /**
+     * Parse a JSON document that is <em>not</em> padded, without copying it, and return its root
+     * element. See {@link #parseUnpadded(byte[], int, int)}.
+     *
+     * @param buf the UTF-8 JSON bytes (used in full, no padding assumed)
+     * @return the root {@link DomElement}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parseUnpadded(byte[] buf) {
+        Objects.requireNonNull(buf, "buf");
+        return parseUnpadded(buf, 0, buf.length);
+    }
+
+    /**
+     * Parse into a caller-provided document from a buffer that is <em>not</em> padded, without
+     * copying it. Port of {@code parser::parse_into_document_unpadded}.
+     *
+     * @param target the document to parse into
+     * @param buf the UTF-8 JSON bytes
+     * @param offset the start of the JSON content within {@code buf}
+     * @param len the length of the JSON content
+     * @return the root {@link DomElement} of {@code target}
+     * @throws SimdjsonError if the document cannot be parsed
+     */
+    public DomElement parseIntoDocumentUnpadded(Document target, byte[] buf, int offset, int len) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(buf, "buf");
+        if (offset < 0 || len < 0 || offset > buf.length - len) {
+            throw new IndexOutOfBoundsException("range [" + offset + ", " + (offset + len)
+                    + ") out of bounds for byte[" + buf.length + "]");
+        }
+        return parseSegmentIntoTarget(target, MemorySegment.ofArray(buf), offset, len, false, true);
+    }
+
     private DomElement parseSegmentIntoTarget(Document target, MemorySegment segment,
                                               int offset, int len, boolean reallocIfNeeded) {
+        return parseSegmentIntoTarget(target, segment, offset, len, reallocIfNeeded, false);
+    }
+
+    private DomElement parseSegmentIntoTarget(Document target, MemorySegment segment,
+                                              int offset, int len, boolean reallocIfNeeded,
+                                              boolean unpadded) {
         ErrorCode err = ensureCapacity(target, len);
         if (err != ErrorCode.SUCCESS) {
             throw new SimdjsonError(err);
@@ -283,7 +350,14 @@ public final class DomParser implements AutoCloseable {
         }
 
         implementation.setNumberAsString(numberAsString);
-        err = implementation.parse(segment.asSlice(offset), len, target);
+        // Mirror parser-inl.h: tell the implementation the buffer is unpadded for this parse,
+        // then restore so a later padded parse uses the fast path.
+        implementation.setUnpadded(unpadded);
+        try {
+            err = implementation.parse(segment.asSlice(offset), len, target);
+        } finally {
+            implementation.setUnpadded(false);
+        }
         if (err != ErrorCode.SUCCESS) {
             throw new SimdjsonError(err);
         }
