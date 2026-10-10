@@ -103,7 +103,8 @@ public final class JsonStructuralIndexer {
      * Scan one 64-byte block starting at {@code offset} in {@code block}. Mirrors {@code step<64>}.
      */
     private void step(MemorySegment block, long offset, BufBlockReader reader) {
-        long backslash = 0, quoteRaw = 0, whitespace = 0, op = 0, unescaped = 0, anyHigh = 0;
+        long backslash = 0, quoteRaw = 0, whitespace = 0, op = 0, unescaped = 0;
+        boolean ascii = true;
         final boolean arm64 = SimdArchitecture.isArm64();
         for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
             long sh = (long) i * Simd8.SIZE;
@@ -113,12 +114,12 @@ public final class JsonStructuralIndexer {
             whitespace |= JsonCharacterBlock.classifyHaswellWhitespaceChunk(c) << sh;
             op |= (arm64 ? JsonCharacterBlock.arm64OpChunk(c) : JsonCharacterBlock.haswellOpChunk(c)) << sh;
             unescaped |= Simd8.controlToBitmask(c) << sh;
-            anyHigh |= Simd8.highBit(c) << sh;
+            ascii &= Simd8.isAscii(c);
         }
         long escaped = scanner.escaped(backslash);
         long quote = quoteRaw & ~escaped;
         long inString = scanner.finishInString(quote);
-        checker.checkNextAscii(anyHigh, block, offset);
+        checker.checkNextAscii(ascii, block, offset);
         long nonquoteScalar = ~(op | whitespace) & ~quote;
         long result = nonquoteScalar << 1 | prevScalar;
         prevScalar = nonquoteScalar >>> 63;

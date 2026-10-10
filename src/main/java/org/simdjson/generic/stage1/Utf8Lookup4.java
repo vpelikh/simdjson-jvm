@@ -171,8 +171,8 @@ public final class Utf8Lookup4 {
      *
      * @param anyHigh mask with one bit per block byte, set where the byte has its high bit set
      */
-    public void checkNextAscii(long anyHigh, MemorySegment block, long offset) {
-        if (anyHigh == 0L) {
+    public void checkNextAscii(boolean ascii, MemorySegment block, long offset) {
+        if (ascii) {
             if (prevIncompleteSet) {
                 this.error = Simd8.or(this.error, prevIncomplete);
             }
