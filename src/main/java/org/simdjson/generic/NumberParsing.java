@@ -318,6 +318,15 @@ public final class NumberParsing {
         // Parse the integer part with a primitive accumulator (no allocation).
         long i = 0;
         long startDigits = p;
+        // Consume 8 digits per iteration while the current 8 bytes are all digits (the C++
+        // parse_integer SWAR loop). This replaces one guarded byte read per digit with a single
+        // 8-byte load + SWAR check, which matters for integer-heavy inputs (numbers.json). The
+        // value is accumulated modulo 2^64 exactly as the per-digit loop would overflow, so the
+        // later digit-count / unsigned-range checks are unchanged.
+        while (isMadeOfEightDigitsFast(src, p)) {
+            i = i * 100000000L + parseEightDigitsUnrolled(src, p);
+            p += 8;
+        }
         while (true) {
             int c = ubyte(src, p);
             int digit = (c - '0') & 0xff;
