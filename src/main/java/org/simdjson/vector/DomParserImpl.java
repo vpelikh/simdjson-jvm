@@ -24,8 +24,11 @@ import java.util.Objects;
  * execution on hosts without SIMD, so this is the library's single backend and the only DOM
  * parser implementation.
  *
+ * <p>Unlike the C++ {@code dom_parser_implementation}, this class has no {@code is_array}
+ * buffer: the recursive stage-2 walk does not need it (see the note on {@link #openContainers}).
+ *
  * <p>This class owns the buffers shared between stage 1 and stage 2
- * ({@link #structuralIndexes()}, {@link #openContainers()}, {@link #isArray()}) as well as
+ * ({@link #structuralIndexes()}, {@link #openContainers()}) as well as
  * the stage-1 input ({@link #buf()}/{@link #len()}) and the stage-2 output ({@link #doc()}).
  * The two-stage pipeline:
  * <ol>
@@ -61,9 +64,17 @@ public final class DomParserImpl implements AutoCloseable {
      */
     private MemorySegment openContainers;
 
-    /** Whether each open container is a {@code &#123;} or {@code &#91;}: a byte per depth
-     *  ({@code 1} = array, {@code 0} = object), read via {@code ValueLayout.JAVA_BOOLEAN}. */
-    private MemorySegment isArray;
+    // Note: C++ dom_parser_implementation also owns an `is_array` buffer (one bool per depth,
+     // "is the open container at this depth an array?"). It is used only by the flat, goto-based
+     // json_iterator::scope_end, which needs it to pick the array vs object continuation after a
+     // nested container closes. The Java stage-2 walk is recursive (objectBegin/arrayBegin each
+     // own their continuation loop), so the continuation is encoded in the call stack and
+     // is_array is never read. It was therefore removed rather than kept as dead state.
+    //
+    // A C++-style flat walk driven by an is_array-equivalent was implemented and benchmarked;
+    // it is consistently slower (the per-token `switch (state)` indirect dispatch costs more than
+    // the recursion it replaces). See OPTIMIZATION-FINDINGS.md. Do not re-add is_array unless the
+    // walk becomes flat.
 
     /** Buffer passed to stage 1. */
     private MemorySegment buf;
@@ -363,7 +374,6 @@ public final class DomParserImpl implements AutoCloseable {
         }
         try {
             setOpenContainers(allocateNative(newMaxDepth * OpenContainer.BYTE_SIZE));
-            setIsArray(allocateNative(newMaxDepth));
         } catch (OutOfMemoryError e) {
             setMaxDepthValue(0);
             return ErrorCode.MEMALLOC;
@@ -421,17 +431,6 @@ public final class DomParserImpl implements AutoCloseable {
         return openContainers;
     }
 
-    /** Whether each open container is an array ({@code true}) or object ({@code false}): a
-     *  byte per depth ({@code 1} = array, {@code 0} = object), read via
-     *  {@code ValueLayout.JAVA_BOOLEAN}. May be {@code null} until
-     *  {@link #setMaxDepth(long)} allocates it.
-     *
-     * @return the is-array segment
-     */
-    public MemorySegment isArray() {
-        return isArray;
-    }
-
     /** The buffer passed to stage 1. */
     public MemorySegment buf() {
         return buf;
@@ -484,10 +483,6 @@ public final class DomParserImpl implements AutoCloseable {
 
     private void setOpenContainers(MemorySegment openContainers) {
         this.openContainers = openContainers;
-    }
-
-    private void setIsArray(MemorySegment isArray) {
-        this.isArray = isArray;
     }
 
     /** Whether big integers are stored as strings instead of {@code BIGINT_ERROR}. */

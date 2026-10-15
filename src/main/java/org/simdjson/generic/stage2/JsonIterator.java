@@ -26,7 +26,7 @@ public final class JsonIterator {
     /** Cursor over the structural-index array (a {@code uint32_t} per index). */
     private long nextStructuralByteOffset;
 
-    /** The parser being driven (its buf/len/isArray/openContainers/maxDepth). */
+    /** The parser being driven (its buf/len/openContainers/maxDepth). */
     private final DomParserImpl domParser;
 
     /** Current nesting depth. */
@@ -210,7 +210,6 @@ public final class JsonIterator {
         if (depth >= domParser.maxDepth()) {
             return ErrorCode.DEPTH_ERROR;
         }
-        domParser.isArray().set(ValueLayout.JAVA_BOOLEAN, depth, false);
         ErrorCode ec = builder.visitObjectStart(this);
         if (ec != ErrorCode.SUCCESS) {
             return ec;
@@ -301,7 +300,6 @@ public final class JsonIterator {
         if (depth >= domParser.maxDepth()) {
             return ErrorCode.DEPTH_ERROR;
         }
-        domParser.isArray().set(ValueLayout.JAVA_BOOLEAN, depth, true);
         ErrorCode ec = builder.visitArrayStart(this);
         if (ec != ErrorCode.SUCCESS) {
             return ec;

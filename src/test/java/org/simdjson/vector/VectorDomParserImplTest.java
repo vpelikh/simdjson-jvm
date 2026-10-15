@@ -57,7 +57,6 @@ class VectorDomParserImplTest {
         assertEquals(8, parser.maxDepth());
         assertNotNull(parser.structuralIndexes());
         assertNotNull(parser.openContainers());
-        assertNotNull(parser.isArray());
         parser.close();
     }
 
@@ -92,9 +91,6 @@ class VectorDomParserImplTest {
         assertNotNull(oc);
         // 4 entries, 8 bytes (open_container) each.
         assertEquals(4 * 8L, oc.byteSize());
-        assertNotNull(parser.isArray());
-        // One boolean per depth, 1 byte each.
-        assertEquals(4, parser.isArray().byteSize());
     }
 
     @Test
@@ -211,7 +207,6 @@ class VectorDomParserImplTest {
         assertEquals(ErrorCode.SUCCESS, parser.allocate(256, 8));
         assertNotNull(parser.structuralIndexes());
         assertNotNull(parser.openContainers());
-        assertNotNull(parser.isArray());
         // close() is idempotent: calling it twice must not throw.
         parser.close();
         parser.close();
