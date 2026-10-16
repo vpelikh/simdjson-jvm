@@ -125,9 +125,23 @@ public final class Utf8Lookup4 {
      * Check whether the current bytes are valid UTF-8, given the previous chunk.
      */
     private void checkUtf8Bytes(ByteVector input, ByteVector prevInput) {
+        // Inlined: prev1/prev2/prev3, checkSpecialCases and checkMultibyteLengths, so no vector
+        // value crosses a method boundary (candidates for the JIT to keep in registers).
         ByteVector prev1 = Simd8.prev(input, 1, prevInput);
-        ByteVector sc = checkSpecialCases(input, prev1);
-        ByteVector mc = checkMultibyteLengths(input, prevInput, sc);
+        ByteVector prev2 = Simd8.prev(input, 2, prevInput);
+        ByteVector prev3 = Simd8.prev(input, 3, prevInput);
+
+        ByteVector byte1High = Simd8.lookup16(BYTE_1_HIGH_TABLE_VEC, Simd8.shr(prev1, 4));
+        ByteVector byte1Low = Simd8.lookup16(BYTE_1_LOW_TABLE_VEC, Simd8.and(prev1, Simd8.SPLAT_0x0F));
+        ByteVector byte2High = Simd8.lookup16(BYTE_2_HIGH_TABLE_VEC, Simd8.shr(input, 4));
+        ByteVector sc = Simd8.and(Simd8.and(byte1High, byte1Low), byte2High);
+
+        ByteVector isThirdByte = Simd8.saturatingSub(prev2, Simd8.SPLAT_0x60);
+        ByteVector isFourthByte = Simd8.saturatingSub(prev3, Simd8.SPLAT_0x70);
+        ByteVector must23 = Simd8.or(isThirdByte, isFourthByte);
+        ByteVector must23_80 = Simd8.and(must23, Simd8.SPLAT_0x80);
+        ByteVector mc = Simd8.xor(must23_80, sc);
+
         this.error = Simd8.or(this.error, mc);
     }
 
