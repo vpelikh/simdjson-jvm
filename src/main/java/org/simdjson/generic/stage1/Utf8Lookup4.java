@@ -69,7 +69,7 @@ public final class Utf8Lookup4 {
         TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT
     };
 
-    // Vectorized duplicates of the lookup tables above, built once (not per checkSpecialCases call).
+    // Vectorized duplicates of the lookup tables above, built once (not per check_utf8_bytes call).
     private static final ByteVector BYTE_1_HIGH_TABLE_VEC = Simd8.lookupTable(BYTE_1_HIGH_TABLE);
     private static final ByteVector BYTE_1_LOW_TABLE_VEC = Simd8.lookupTable(BYTE_1_LOW_TABLE);
     private static final ByteVector BYTE_2_HIGH_TABLE_VEC = Simd8.lookupTable(BYTE_2_HIGH_TABLE);
@@ -123,19 +123,36 @@ public final class Utf8Lookup4 {
 
     /**
      * Check whether the current bytes are valid UTF-8, given the previous chunk.
+     *
+     * <p>The C++ {@code check_utf8_bytes} factors the work into {@code check_special_cases} and
+     * {@code check_multibyte_lengths} (the latter using {@code must_be_2_3_continuation}). Those
+     * helpers were inlined here and removed: passing the intermediate {@code ByteVector}s across a
+     * method boundary makes them materialize, which dominated the non-ASCII validation path (a
+     * measured 2x stage-1 tax on string-heavy inputs) because the JIT cannot keep them in
+     * registers. Keeping the whole chain as locals is ~+6% stage-1 on twitter.json.
+     *
+     * <p>The two inlined blocks, kept in their original operation order:
+     * <ol>
+     *   <li>{@code sc} = {@code check_special_cases}: look up the high/low nibbles of {@code prev1}
+     *       and the high nibble of {@code input} into the BYTE_1/BYTE_2 tables and AND them;</li>
+     *   <li>{@code mc} = {@code check_multibyte_lengths}: fold the "must be 2/3 continuation"
+     *       masks of {@code prev2}/{@code prev3} via saturating subtract, AND with {@code 0x80},
+     *       then XOR {@code sc}.</li>
+     * </ol>
      */
     private void checkUtf8Bytes(ByteVector input, ByteVector prevInput) {
-        // Inlined: prev1/prev2/prev3, checkSpecialCases and checkMultibyteLengths, so no vector
-        // value crosses a method boundary (candidates for the JIT to keep in registers).
         ByteVector prev1 = Simd8.prev(input, 1, prevInput);
         ByteVector prev2 = Simd8.prev(input, 2, prevInput);
         ByteVector prev3 = Simd8.prev(input, 3, prevInput);
 
+        // check_special_cases(input, prev1)
         ByteVector byte1High = Simd8.lookup16(BYTE_1_HIGH_TABLE_VEC, Simd8.shr(prev1, 4));
         ByteVector byte1Low = Simd8.lookup16(BYTE_1_LOW_TABLE_VEC, Simd8.and(prev1, Simd8.SPLAT_0x0F));
         ByteVector byte2High = Simd8.lookup16(BYTE_2_HIGH_TABLE_VEC, Simd8.shr(input, 4));
         ByteVector sc = Simd8.and(Simd8.and(byte1High, byte1Low), byte2High);
 
+        // check_multibyte_lengths(input, prevInput, sc): must_be_2_3_continuation(prev2, prev3)
+        // via saturating_sub(0xe0-0x80) / saturating_sub(0xf0-0x80), AND 0x80, XOR sc.
         ByteVector isThirdByte = Simd8.saturatingSub(prev2, Simd8.SPLAT_0x60);
         ByteVector isFourthByte = Simd8.saturatingSub(prev3, Simd8.SPLAT_0x70);
         ByteVector must23 = Simd8.or(isThirdByte, isFourthByte);
@@ -212,31 +229,6 @@ public final class Utf8Lookup4 {
      */
     public boolean hasErrors() {
         return Simd8.anyBitSet(error);
-    }
-
-    private static ByteVector checkSpecialCases(ByteVector input, ByteVector prev1) {
-        ByteVector byte1High = Simd8.lookup16(BYTE_1_HIGH_TABLE_VEC, Simd8.shr(prev1, 4));
-        ByteVector byte1Low = Simd8.lookup16(BYTE_1_LOW_TABLE_VEC, Simd8.and(prev1, Simd8.SPLAT_0x0F));
-        ByteVector byte2High = Simd8.lookup16(BYTE_2_HIGH_TABLE_VEC, Simd8.shr(input, 4));
-        return Simd8.and(Simd8.and(byte1High, byte1Low), byte2High);
-    }
-
-    private static ByteVector checkMultibyteLengths(ByteVector input, ByteVector prevInput, ByteVector sc) {
-        ByteVector prev2 = Simd8.prev(input, 2, prevInput);
-        ByteVector prev3 = Simd8.prev(input, 3, prevInput);
-        ByteVector must23 = mustBe23Continuation(prev2, prev3);
-        ByteVector must23_80 = Simd8.and(must23, Simd8.SPLAT_0x80);
-        return Simd8.xor(must23_80, sc);
-    }
-
-    /**
-     * Port of the per-kernel {@code must_be_2_3_continuation} (e.g. westmere):
-     * is_third_byte = prev2.saturating_sub(0xe0 - 0x80); is_fourth_byte = prev3.saturating_sub(0xf0 - 0x80).
-     */
-    private static ByteVector mustBe23Continuation(ByteVector prev2, ByteVector prev3) {
-        ByteVector isThirdByte = Simd8.saturatingSub(prev2, Simd8.SPLAT_0x60); // Only 111_____ will be >= 0x80
-        ByteVector isFourthByte = Simd8.saturatingSub(prev3, Simd8.SPLAT_0x70); // Only 1111____ will be >= 0x80
-        return Simd8.or(isThirdByte, isFourthByte);
     }
 
     private static ByteVector isIncomplete(ByteVector input) {
