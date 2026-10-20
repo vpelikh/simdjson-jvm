@@ -34,6 +34,10 @@ public final class JsonStructuralIndexer {
     private final Utf8Lookup4 checker = new Utf8Lookup4();
     private final BitIndexer indexer;
 
+    /** Whether the host uses the arm64 classify kernel. The arch probe is a {@code volatile}
+     *  read; caching it once here keeps it out of the per-64-byte-block hot loop. */
+    private final boolean arm64 = SimdArchitecture.isArm64();
+
     /** The previous block's structural bitmask (output from the last {@link #next}). */
     private long prevStructurals;
 
@@ -105,7 +109,6 @@ public final class JsonStructuralIndexer {
     private void step(MemorySegment block, long offset, BufBlockReader reader) {
         long backslash = 0, quoteRaw = 0, whitespace = 0, op = 0, unescaped = 0;
         boolean ascii = true;
-        final boolean arm64 = SimdArchitecture.isArm64();
         for (int i = 0; i < Simd8x64.NUM_CHUNKS; i++) {
             long sh = (long) i * Simd8.SIZE;
             ByteVector c = Simd8.load(block, offset + sh);
