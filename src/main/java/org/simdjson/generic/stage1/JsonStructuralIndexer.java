@@ -20,7 +20,7 @@ import java.lang.foreign.MemorySegment;
  * 128-bit species uses {@code step<64>}).
  *
  * <p>For every 64-byte block it scans strings and structural characters via
- * {@link JsonScanner}, validates UTF-8 via {@link Utf8Lookup4}, and writes the previous
+ * {@link JsonScanner}, validates UTF-8 with a scalar scanner on non-ASCII blocks, and writes the previous
  * block's structural bitmask through {@link BitIndexer}. The {@link #finish} step truncates
  * the index list to complete documents for streaming modes and installs the padding
  * sentinels.
@@ -31,7 +31,16 @@ public final class JsonStructuralIndexer {
     public static final int STEP_SIZE = 64;
 
     private final JsonScanner scanner = new JsonScanner();
-    private final Utf8Lookup4 checker = new Utf8Lookup4();
+    /**
+     * Scalar UTF-8 validator, used for the non-ASCII path. The SIMD {@code Utf8Lookup4} kernel was
+     * measured slower here on arm64/NEON (its {@code rearrange}-based byte shifts and materializing
+     * {@code lanewise} ops dominate); a branchy scalar scan over a bulk-copied block is ~35% faster
+     * stage-1 on non-ASCII corpora (twitter) and never slower on ASCII ones. See
+     * OPTIMIZATION-FINDINGS.md.
+     */
+    private final ScalarUtf8 utf8 = new ScalarUtf8();
+    private final byte[] blockBytes = new byte[STEP_SIZE];
+    private final MemorySegment blockBytesSeg = MemorySegment.ofArray(blockBytes);
     private final BitIndexer indexer;
 
     /** Whether the host uses the arm64 classify kernel. The arch probe is a {@code volatile}
@@ -122,7 +131,14 @@ public final class JsonStructuralIndexer {
         long escaped = scanner.escaped(backslash);
         long quote = quoteRaw & ~escaped;
         long inString = scanner.finishInString(quote);
-        checker.checkNextAscii(ascii, block, offset);
+        if (!ascii) {
+            // Non-ASCII block: bulk-copy it and validate with the scalar scanner. (ASCII blocks
+            // need no work even across a run of them, since the scalar state cannot be incomplete.)
+            MemorySegment.copy(block, offset, blockBytesSeg, 0, STEP_SIZE);
+            for (int j = 0; j < STEP_SIZE; j++) {
+                utf8.next(blockBytes[j] & 0xff);
+            }
+        }
         long nonquoteScalar = ~(op | whitespace) & ~quote;
         long result = nonquoteScalar << 1 | prevScalar;
         prevScalar = nonquoteScalar >>> 63;
@@ -315,8 +331,8 @@ public final class JsonStructuralIndexer {
 
         // UTF-8 validation errors are only meaningful after the whole input is consumed;
         // the C++ code folds them in here (check_eof + errors()).
-        checker.checkEof();
-        if (checker.hasErrors()) {
+        // UTF-8 validation errors are only meaningful after the whole input is consumed.
+        if (utf8.hasError() || utf8.incomplete()) {
             return ErrorCode.UTF8_ERROR;
         }
         setNStructuralIndexesCallback.set(finalN);

@@ -1,0 +1,71 @@
+package org.simdjson.generic.stage1;
+
+import org.junit.jupiter.api.Test;
+
+import java.lang.foreign.MemorySegment;
+import java.nio.charset.StandardCharsets;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * Differential test: the scalar {@link ScalarUtf8} validator must agree with the SIMD
+ * {@link Utf8Validator} (lookup4) on every input, since stage 1 now uses the scalar form for
+ * non-ASCII blocks.
+ */
+class ScalarUtf8DifferentialTest {
+
+    private static boolean scalar(byte[] d, int len) {
+        ScalarUtf8 v = new ScalarUtf8();
+        for (int i = 0; i < len; i++) {
+            v.next(d[i] & 0xff);
+        }
+        return !v.hasError() && !v.incomplete();
+    }
+
+    @Test
+    void agreesOnRandomBytes() {
+        Random r = new Random(12345);
+        for (int t = 0; t < 50000; t++) {
+            int n = r.nextInt(200);
+            byte[] d = new byte[n];
+            for (int i = 0; i < n; i++) {
+                int mode = r.nextInt(4);
+                if (mode == 0) {
+                    d[i] = (byte) r.nextInt(256);
+                } else if (mode == 1) {
+                    d[i] = (byte) r.nextInt(128);
+                } else if (mode == 2) {
+                    d[i] = (byte) (0x80 + r.nextInt(0x50));
+                } else {
+                    d[i] = (byte) (0xC0 + r.nextInt(0x40));
+                }
+            }
+            boolean simd = Utf8Validator.validateUtf8(MemorySegment.ofArray(d), n);
+            assertEquals(simd, scalar(d, n), "t=" + t + " n=" + n);
+        }
+    }
+
+    @Test
+    void agreesOnValidUtf8() {
+        Random r = new Random(999);
+        for (int t = 0; t < 20000; t++) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 40; i++) {
+                int cp;
+                do {
+                    cp = r.nextInt(0x110000);
+                } while (cp >= 0xD800 && cp <= 0xDFFF);
+                sb.appendCodePoint(cp);
+            }
+            byte[] full = sb.toString().getBytes(StandardCharsets.UTF_8);
+            int n = r.nextInt(full.length + 1);
+            byte[] d = new byte[n];
+            System.arraycopy(full, 0, d, 0, n);
+            // A truncated multi-byte sequence at the end may legitimately be invalid; both
+            // validators must still agree.
+            boolean simd = Utf8Validator.validateUtf8(MemorySegment.ofArray(d), n);
+            assertEquals(simd, scalar(d, n), "t=" + t + " n=" + n);
+        }
+    }
+}
