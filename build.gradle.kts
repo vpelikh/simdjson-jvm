@@ -47,6 +47,11 @@ tasks.compileTestJava {
 
 tasks.test {
     jvmArgs("--add-modules=jdk.incubator.vector")
+    // Allow forcing the Vector API lane width to exercise the 256/512-bit code paths:
+    //   ./gradlew test -Pvector.bits=512
+    (project.findProperty("vector.bits") as String?)?.let {
+        jvmArgs("-Djdk.incubator.vector.VECTOR_BITS=$it")
+    }
     useJUnitPlatform()
 }
 
