@@ -1,0 +1,97 @@
+name: Wide-host benchmark
+
+# Measures stage-1 and full-parse throughput on real wide-SIMD hardware (x86 AVX2/AVX-512 and
+# arm64 NEON), which the 128-bit NEON dev host cannot. Emulated (forced VECTOR_BITS) runs do not
+# measure real performance, so this is the only place wide-host numbers come from.
+#
+# Trigger: manual (workflow_dispatch) and push to any branch that touches SIMD code. The results
+# are printed to the job log and uploaded as JSON artifacts; they are informational (not a gate),
+# because absolute throughput depends on the shared runner.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/org/simdjson/**'
+      - 'src/jmh/**'
+      - 'build.gradle.kts'
+      - '.github/workflows/wide-benchmark.yml'
+
+concurrency:
+  group: wide-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86-64 (AVX2/AVX-512)
+            runner: ubuntu-latest
+          - label: arm64 (NEON)
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Report host SIMD capability
+        run: |
+          echo "cpu: $(uname -m)"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            grep -m1 -o 'avx512[a-z]*\|avx2\|avx\|asimd' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
+            echo
+          fi
+
+      - name: Download benchmark corpus
+        run: ./gradlew --no-daemon downloadBenchmarkData
+
+      # Stage 1 (find_structural_bits) isolates the SIMD kernel from the tape builder, so the
+      # wide-host stage-1 numbers are the cleanest signal for SIMD changes. Full parse is included
+      # for the end-to-end view.
+      - name: JMH benchmark (stage 1 + full parse)
+        run: |
+          ./gradlew --no-daemon jmh \
+            -Pjmh.include='.*(Stage1Benchmark.stage1|ParseBenchmark.parse)$' \
+            -Pjmh.warmupIterations=3 \
+            -Pjmh.iterations=5 \
+            -Pjmh.timeOnIteration=1s \
+            -Pjmh.fork=2 \
+            -Pjmh.resultFormat=TEXT
+
+      # Java-vs-C++ on this hardware, using the project's own gate. Non-gating: the comparison is
+      # informational (absolute throughput varies with the shared runner) and needs a C++ toolchain
+      # that may not be present.
+      - name: Java vs C++ (informational)
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon jmh \
+            -Pjmh.include='.*ParseBenchmark.parse$' \
+            -Pjmh.warmupIterations=3 \
+            -Pjmh.iterations=5 \
+            -Pjmh.timeOnIteration=1s \
+            -Pjmh.fork=2 \
+            -Pjmh.resultFormat=JSON
+          ./gradlew --no-daemon compareToCpp
+
+      - name: Upload JMH JSON results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jmh-results-${{ matrix.runner }}
+          path: build/results/jmh/*.json
+          if-no-files-found: ignore
