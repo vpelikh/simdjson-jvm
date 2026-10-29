@@ -11,7 +11,7 @@ name: Wide-host benchmark
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, perf/simd-throughput]
     paths:
       - 'src/main/java/org/simdjson/**'
       - 'src/jmh/**'
