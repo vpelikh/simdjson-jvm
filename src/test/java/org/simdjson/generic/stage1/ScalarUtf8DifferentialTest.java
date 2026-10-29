@@ -1,6 +1,7 @@
 package org.simdjson.generic.stage1;
 
 import org.junit.jupiter.api.Test;
+import org.simdjson.vector.Simd8x64;
 
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,24 @@ class ScalarUtf8DifferentialTest {
         return !v.hasError() && !v.incomplete();
     }
 
+    /** Pure-SIMD (lookup4) reference: the kernel the scalar validator replaced. */
+    private static boolean simd(byte[] d, int len) {
+        Utf8Lookup4 checker = new Utf8Lookup4();
+        BufBlockReader reader = new BufBlockReader(MemorySegment.ofArray(d), len, 64);
+        Simd8x64 block = Simd8x64.allocate();
+        while (reader.hasFullBlock()) {
+            block.loadInto(reader.buf(), reader.blockOffset());
+            checker.checkNextInput(block);
+            reader.advance();
+        }
+        MemorySegment tail = MemorySegment.ofArray(new byte[64]);
+        reader.getRemainder(tail);
+        block.loadInto(tail, 0);
+        checker.checkNextInput(block);
+        checker.checkEof();
+        return !checker.hasErrors();
+    }
+
     @Test
     void agreesOnRandomBytes() {
         Random r = new Random(12345);
@@ -41,7 +60,7 @@ class ScalarUtf8DifferentialTest {
                     d[i] = (byte) (0xC0 + r.nextInt(0x40));
                 }
             }
-            boolean simd = Utf8Validator.validateUtf8(MemorySegment.ofArray(d), n);
+            boolean simd = simd(d, n);
             assertEquals(simd, scalar(d, n), "t=" + t + " n=" + n);
         }
     }
@@ -64,7 +83,7 @@ class ScalarUtf8DifferentialTest {
             System.arraycopy(full, 0, d, 0, n);
             // A truncated multi-byte sequence at the end may legitimately be invalid; both
             // validators must still agree.
-            boolean simd = Utf8Validator.validateUtf8(MemorySegment.ofArray(d), n);
+            boolean simd = simd(d, n);
             assertEquals(simd, scalar(d, n), "t=" + t + " n=" + n);
         }
     }
