@@ -95,3 +95,25 @@ jobs:
           name: jmh-results-${{ matrix.runner }}
           path: build/results/jmh/*.json
           if-no-files-found: ignore
+
+      # CPU profile of the low-level two-stage pipeline (JMH's built-in JFR profiler, no external
+      # tooling needed). Used to find the real bottleneck on this wide host, where stage 1 is much
+      # faster than on the 128-bit dev machine so stage 2's share is larger.
+      - name: JFR profile of stage1+2 (citm, twitter)
+        if: always()
+        run: ./gradlew --no-daemon jmh \
+            -Pjmh.include='.*Stage1Benchmark.stage1And2$' \
+            -Pjmh.warmupIterations=2 \
+            -Pjmh.iterations=4 \
+            -Pjmh.timeOnIteration=1s \
+            -Pjmh.fork=1 \
+            -Pjmh.profilers=jfr \
+            -Pjmh.resultFormat=TEXT
+
+      - name: Upload JFR profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jfr-profiles-${{ matrix.runner }}
+          path: '**/*.jfr'
+          if-no-files-found: ignore
