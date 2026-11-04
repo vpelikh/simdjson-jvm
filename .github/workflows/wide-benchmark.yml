@@ -101,14 +101,7 @@ jobs:
       # faster than on the 128-bit dev machine so stage 2's share is larger.
       - name: JFR profile of stage1+2 (citm, twitter)
         if: always()
-        run: ./gradlew --no-daemon jmh \
-            -Pjmh.include='.*Stage1Benchmark.stage1And2$' \
-            -Pjmh.warmupIterations=2 \
-            -Pjmh.iterations=4 \
-            -Pjmh.timeOnIteration=1s \
-            -Pjmh.fork=1 \
-            -Pjmh.profilers=jfr \
-            -Pjmh.resultFormat=TEXT
+        run: ./gradlew --no-daemon jmh "-Pjmh.include=.*Stage1Benchmark.stage1And2$" -Pjmh.warmupIterations=2 -Pjmh.iterations=4 -Pjmh.timeOnIteration=1s -Pjmh.fork=1 -Pjmh.profilers=jfr -Pjmh.resultFormat=TEXT
 
       - name: Upload JFR profiles
         if: always()
