@@ -38,6 +38,32 @@ public final class JsonIterator {
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
 
     /**
+     * Selects the stage-2 walk implementation. {@code recursive} (default) is the port shape used
+     * everywhere; {@code flat} is the C++ {@code is_array}-driven state machine, kept so the two can
+     * be A/B-compared on a wide (AVX2/AVX-512) host where the recursion's relative cost differs.
+     * Set via {@code -Dsimdjson.stage2.walk=flat}.
+     */
+    private static final boolean FLAT_WALK =
+            "flat".equalsIgnoreCase(System.getProperty("simdjson.stage2.walk", "recursive"));
+
+    /**
+     * Container-type stack for the flat walk ({@code dom_parser.is_array[depth]} in C++). Entry
+     * {@code d} is true when the container opened at that depth is an array. Unused on the
+     * recursive path.
+     */
+    private boolean[] isArray;
+
+    // Flat-walk state labels (see walkDocumentFlat).
+    private static final int S_OBJECT_BEGIN = 1;
+    private static final int S_OBJECT_FIELD = 2;
+    private static final int S_OBJECT_CONTINUE = 3;
+    private static final int S_ARRAY_BEGIN = 4;
+    private static final int S_ARRAY_VALUE = 5;
+    private static final int S_ARRAY_CONTINUE = 6;
+    private static final int S_SCOPE_END = 7;
+    private static final int S_DOCUMENT_END = 8;
+
+    /**
      * Create an iterator capable of walking a JSON document that has passed through stage 1.
      *
      * @param domParser               the parser whose buffers are used
@@ -48,6 +74,7 @@ public final class JsonIterator {
         this.buf = domParser.buf();
         this.nextStructuralByteOffset = startStructuralIndex * 4L;
         this.unpadded = domParser.unpadded();
+        this.isArray = FLAT_WALK ? new boolean[(int) domParser.maxDepth() + 2] : null;
     }
 
     /** The source JSON buffer. */
@@ -130,6 +157,9 @@ public final class JsonIterator {
      * @return the outcome
      */
     public ErrorCode walkDocument(TapeBuilder builder, boolean streaming) {
+        if (FLAT_WALK) {
+            return walkDocumentFlat(builder, streaming);
+        }
         //
         // Start the document.
         //
@@ -202,6 +232,271 @@ public final class JsonIterator {
             }
         }
         return documentEnd(builder, streaming);
+    }
+
+    /**
+     * The C++ {@code walk_document} flat state machine ({@code goto}-driven in C++), selected by
+     * {@code -Dsimdjson.stage2.walk=flat}. It reads {@code isArray[depth]} at {@code scope_end} to
+     * decide whether to resume the enclosing object or array continuation, exactly as upstream.
+     * Kept alongside the recursive walk (the default) for wide-host A/B comparison; correctness is
+     * covered by the same suite.
+     */
+    private ErrorCode walkDocumentFlat(TapeBuilder builder, boolean streaming) {
+        if (atEof()) {
+            return ErrorCode.EMPTY;
+        }
+        ErrorCode ec;
+        ec = builder.visitDocumentStart(this);
+        if (ec != ErrorCode.SUCCESS) {
+            return ec;
+        }
+
+        int state;
+
+        // Read first value (the C++ `{ ... }` block before `goto document_end`).
+        {
+            long value = advance();
+            int c = byteAt(value);
+            if (!streaming) {
+                byte last = lastStructural();
+                switch (c) {
+                    case '{':
+                        if (last != '}') {
+                            return ErrorCode.TAPE_ERROR;
+                        }
+                        break;
+                    case '[':
+                        if (last != ']') {
+                            return ErrorCode.TAPE_ERROR;
+                        }
+                        break;
+                }
+            }
+            switch (c) {
+                case '{':
+                    if (byteAt(peek()) == '}') {
+                        advance();
+                        ec = builder.visitEmptyObject(this);
+                        if (ec != ErrorCode.SUCCESS) {
+                            return ec;
+                        }
+                        state = S_DOCUMENT_END;
+                        break;
+                    }
+                    state = S_OBJECT_BEGIN;
+                    break;
+                case '[':
+                    if (byteAt(peek()) == ']') {
+                        advance();
+                        ec = builder.visitEmptyArray(this);
+                        if (ec != ErrorCode.SUCCESS) {
+                            return ec;
+                        }
+                        state = S_DOCUMENT_END;
+                        break;
+                    }
+                    state = S_ARRAY_BEGIN;
+                    break;
+                default:
+                    ec = builder.visitRootPrimitive(this, value);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    state = S_DOCUMENT_END;
+                    break;
+            }
+        }
+
+        while (true) {
+            switch (state) {
+                case S_OBJECT_BEGIN: {
+                    depth++;
+                    if (depth >= domParser.maxDepth()) {
+                        return ErrorCode.DEPTH_ERROR;
+                    }
+                    isArray[depth] = false;
+                    ec = builder.visitObjectStart(this);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    long key = advance();
+                    if (byteAt(key) != '"') {
+                        return ErrorCode.TAPE_ERROR;
+                    }
+                    ec = builder.incrementCount(this);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    ec = builder.visitKey(this, key);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    state = S_OBJECT_FIELD;
+                    break;
+                }
+                case S_OBJECT_FIELD: {
+                    if (byteAt(advance()) != ':') {
+                        return ErrorCode.TAPE_ERROR;
+                    }
+                    long value = advance();
+                    int cv = byteAt(value);
+                    switch (cv) {
+                        case '{':
+                            if (byteAt(peek()) == '}') {
+                                advance();
+                                ec = builder.visitEmptyObject(this);
+                                if (ec != ErrorCode.SUCCESS) {
+                                    return ec;
+                                }
+                                state = S_OBJECT_CONTINUE;
+                            } else {
+                                state = S_OBJECT_BEGIN;
+                            }
+                            break;
+                        case '[':
+                            if (byteAt(peek()) == ']') {
+                                advance();
+                                ec = builder.visitEmptyArray(this);
+                                if (ec != ErrorCode.SUCCESS) {
+                                    return ec;
+                                }
+                                state = S_OBJECT_CONTINUE;
+                            } else {
+                                state = S_ARRAY_BEGIN;
+                            }
+                            break;
+                        default:
+                            ec = builder.visitPrimitive(this, value);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_OBJECT_CONTINUE;
+                            break;
+                    }
+                    break;
+                }
+                case S_OBJECT_CONTINUE: {
+                    switch (byteAt(advance())) {
+                        case ',':
+                            ec = builder.incrementCount(this);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            long key = advance();
+                            if (byteAt(key) != '"') {
+                                return ErrorCode.TAPE_ERROR;
+                            }
+                            ec = builder.visitKey(this, key);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_OBJECT_FIELD;
+                            break;
+                        case '}':
+                            ec = builder.visitObjectEnd(this);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_SCOPE_END;
+                            break;
+                        default:
+                            return ErrorCode.TAPE_ERROR;
+                    }
+                    break;
+                }
+                case S_SCOPE_END: {
+                    depth--;
+                    if (depth == 0) {
+                        state = S_DOCUMENT_END;
+                    } else if (isArray[depth]) {
+                        state = S_ARRAY_CONTINUE;
+                    } else {
+                        state = S_OBJECT_CONTINUE;
+                    }
+                    break;
+                }
+                case S_ARRAY_BEGIN: {
+                    depth++;
+                    if (depth >= domParser.maxDepth()) {
+                        return ErrorCode.DEPTH_ERROR;
+                    }
+                    isArray[depth] = true;
+                    ec = builder.visitArrayStart(this);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    ec = builder.incrementCount(this);
+                    if (ec != ErrorCode.SUCCESS) {
+                        return ec;
+                    }
+                    state = S_ARRAY_VALUE;
+                    break;
+                }
+                case S_ARRAY_VALUE: {
+                    long value = advance();
+                    int cv = byteAt(value);
+                    switch (cv) {
+                        case '{':
+                            if (byteAt(peek()) == '}') {
+                                advance();
+                                ec = builder.visitEmptyObject(this);
+                                if (ec != ErrorCode.SUCCESS) {
+                                    return ec;
+                                }
+                                state = S_ARRAY_CONTINUE;
+                            } else {
+                                state = S_OBJECT_BEGIN;
+                            }
+                            break;
+                        case '[':
+                            if (byteAt(peek()) == ']') {
+                                advance();
+                                ec = builder.visitEmptyArray(this);
+                                if (ec != ErrorCode.SUCCESS) {
+                                    return ec;
+                                }
+                                state = S_ARRAY_CONTINUE;
+                            } else {
+                                state = S_ARRAY_BEGIN;
+                            }
+                            break;
+                        default:
+                            ec = builder.visitPrimitive(this, value);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_ARRAY_CONTINUE;
+                            break;
+                    }
+                    break;
+                }
+                case S_ARRAY_CONTINUE: {
+                    switch (byteAt(advance())) {
+                        case ',':
+                            ec = builder.incrementCount(this);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_ARRAY_VALUE;
+                            break;
+                        case ']':
+                            ec = builder.visitArrayEnd(this);
+                            if (ec != ErrorCode.SUCCESS) {
+                                return ec;
+                            }
+                            state = S_SCOPE_END;
+                            break;
+                        default:
+                            return ErrorCode.TAPE_ERROR;
+                    }
+                    break;
+                }
+                case S_DOCUMENT_END:
+                    return documentEnd(builder, streaming);
+                default:
+                    return ErrorCode.TAPE_ERROR;
+            }
+        }
     }
 
     /** Object parser state: opening '{' (non-empty). Returns {@code SUCCESS} or an error. */

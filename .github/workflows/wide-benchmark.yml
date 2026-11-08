@@ -73,6 +73,24 @@ jobs:
             -Pjmh.fork=2 \
             -Pjmh.resultFormat=TEXT
 
+      # A/B the two stage-2 walk implementations on this wide host. The recursive walk is the port
+      # default; the flat walk is the C++ is_array-driven state machine. They differ only in how the
+      # container continuation is dispatched, so this isolates the walk shape from stage 1. Both runs
+      # include the end-to-end parse (which drives stage 2) and stage1And2.
+      - name: Stage-2 walk A/B (recursive vs flat)
+        run: |
+          for walk in recursive flat; do
+            echo "===== stage2.walk=$walk ====="
+            ./gradlew --no-daemon jmh \
+              -Pstage2.walk=$walk \
+              -Pjmh.include='.*(ParseBenchmark.parse|Stage1Benchmark.stage1And2)$' \
+              -Pjmh.warmupIterations=3 \
+              -Pjmh.iterations=5 \
+              -Pjmh.timeOnIteration=1s \
+              -Pjmh.fork=2 \
+              -Pjmh.resultFormat=TEXT
+          done
+
       # Java-vs-C++ on this hardware, using the project's own gate. Non-gating: the comparison is
       # informational (absolute throughput varies with the shared runner) and needs a C++ toolchain
       # that may not be present.

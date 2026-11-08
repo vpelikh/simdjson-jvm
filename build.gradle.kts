@@ -52,6 +52,11 @@ tasks.test {
     (project.findProperty("vector.bits") as String?)?.let {
         jvmArgs("-Djdk.incubator.vector.VECTOR_BITS=$it")
     }
+    // Select the stage-2 walk implementation: recursive (default) or flat (the C++ goto state
+    // machine). Used to A/B the two on a wide host: ./gradlew test -Pstage2.walk=flat
+    (project.findProperty("stage2.walk") as String?)?.let {
+        jvmArgs("-Dsimdjson.stage2.walk=$it")
+    }
     useJUnitPlatform()
 }
 
@@ -133,6 +138,11 @@ jmh {
         )
     )
     jvmArgsAppend.addAll(listOf("-Djdk.attach.allowAttachSelf=true"))
+    // Forward the stage-2 walk selection into the forked benchmark JVM so the flat walk can be
+    // A/B-compared on wide hosts: ./gradlew jmh -Pstage2.walk=flat
+    (project.findProperty("stage2.walk") as String?)?.let {
+        jvmArgsAppend.add("-Dsimdjson.stage2.walk=$it")
+    }
 }
 
 // Make sure the corpus exists before any benchmark run.
