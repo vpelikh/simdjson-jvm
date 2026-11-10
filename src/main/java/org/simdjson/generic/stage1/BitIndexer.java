@@ -28,9 +28,6 @@ public final class BitIndexer {
     /** Whether to use the arm64 reverse-bits write path ({@code SIMDJSON_PREFER_REVERSE_BITS}). */
     private final boolean arm64;
 
-    /** The live bit word being flattened by the current {@link #write} call. */
-    private long worker;
-
     /**
      * Byte-positions {@code 0..63} used by the compress-based fast path (mirrors the C++
      * icelake constant {@code _mm512_set_epi32(0x3f3e...00)}). Non-null only when the host's
@@ -95,21 +92,23 @@ public final class BitIndexer {
     }
 
     /**
-     * Write one index at {@code tail + slot} and update {@link #worker} (the live bit word).
+     * Write one index at {@code tail + slot} and return the updated live bit word. The word is
+     * threaded as a local, not read back from {@link #worker}, so the write path keeps it in a
+     * register instead of touching the field once per written index.
      *
      * <p>Faithful to the C++ {@code bit_indexer::write_index}: on arm64
      * ({@code SIMDJSON_PREFER_REVERSE_BITS}) the word is already bit-reversed and we use
      * {@code leading_zeroes} + {@code zero_leading_bit}; on x64 we use
      * {@code trailing_zeroes} + {@code clear_lowest_bit}. Both yield {@code idx + bitpos}.
      */
-    private void writeIndex(int slot, long idx) {
+    private long writeIndex(int slot, long idx, long w) {
         if (arm64) {
-            int lz = BitManipulation.leadingZeroes(worker);
+            int lz = BitManipulation.leadingZeroes(w);
             segment.set(INT, (long) (tail + slot) * 4, (int) (idx + lz));
-            worker = BitManipulation.zeroLeadingBit(worker, lz);
+            return BitManipulation.zeroLeadingBit(w, lz);
         } else {
-            segment.set(INT, (long) (tail + slot) * 4, (int) (idx + BitManipulation.trailingZeroes(worker)));
-            worker = BitManipulation.clearLowestBit(worker);
+            segment.set(INT, (long) (tail + slot) * 4, (int) (idx + BitManipulation.trailingZeroes(w)));
+            return BitManipulation.clearLowestBit(w);
         }
     }
 
@@ -125,7 +124,7 @@ public final class BitIndexer {
      * store extra values beyond end of valid bits"); those slots are immediately overwritten by
      * the next {@link #write} or by the {@code [n] = len} padding sentinels.
      */
-    private void writeIndexesStepped(long idx, int n) {
+    private long writeIndexesStepped(long idx, int n, long w) {
         final int STEP = 4;
         final int STEP_UNTIL = 24;
         int start = 0;
@@ -133,7 +132,7 @@ public final class BitIndexer {
         // unconditionally, then recurse while (start+STEP) < END && (start+STEP) < cnt.
         while (true) {
             for (int s = 0; s < STEP; s++) {
-                writeIndex(start + s, idx);
+                w = writeIndex(start + s, idx, w);
             }
             if ((start + STEP) < STEP_UNTIL && (start + STEP) < n) {
                 start += STEP;
@@ -144,9 +143,10 @@ public final class BitIndexer {
         // write_indexes_stepped returns; the C++ write() then loops i in [STEP_UNTIL, cnt).
         int i = start + STEP;
         while (i < n) {
-            writeIndex(i, idx);
+            w = writeIndex(i, idx, w);
             i++;
         }
+        return w;
     }
 
     /**
@@ -178,16 +178,16 @@ public final class BitIndexer {
             return;
         }
         // Mirrors the C++ write(): reverse once up front on arm64 (SIMDJSON_PREFER_REVERSE_BITS),
-        // then the stepped chain mutates the live word in place (a field here playing the role of
-        // the C++ by-reference uint64_t& local).
-        worker = arm64 ? BitManipulation.reverseBits(bits) : bits;
+        // then the stepped chain flattens the word. The word is threaded as a local (see
+        // writeIndex) rather than stored back to `worker` after every bit.
+        long w = arm64 ? BitManipulation.reverseBits(bits) : bits;
         if (arm64) {
             // On the arm64 path, write the first four indexes unconditionally and
             // then continue by groups of two, which wastes less work for the typical block (four to
             // eight structural characters) than the generic groups-of-four chain.
-            writeIndexesSteppedArm64(idx, cnt);
+            writeIndexesSteppedArm64(idx, cnt, w);
         } else {
-            writeIndexesStepped(idx, cnt);
+            writeIndexesStepped(idx, cnt, w);
         }
         tail += cnt;
     }
@@ -195,36 +195,42 @@ public final class BitIndexer {
     /**
      * The arm64-specific {@code bit_indexer::write} body: {@code
      * write_indexes<0, 4>} (four indexes), then {@code write_indexes_stepped<4, 24, 2>} (groups of
-     * two while fewer than 24 set bits), then the scalar loop from 24.
+     * two while fewer than 24 set bits), then the scalar loop from 24. Returns the live word.
      */
-    private void writeIndexesSteppedArm64(long idx, int cnt) {
+    private long writeIndexesSteppedArm64(long idx, int cnt, long w) {
         final int STEP_UNTIL = 24;
         final int STEP = 2;
         // write_indexes<0, 4>: four indexes unconditionally.
         for (int s = 0; s < 4; s++) {
-            writeIndex(s, idx);
+            w = writeIndex(s, idx, w);
         }
         if (4 < cnt) {
             // write_indexes_stepped<4, 24, 2>.
-            writeIndexesSteppedRange(idx, 4, STEP_UNTIL, STEP, cnt);
+            w = writeIndexesSteppedRange(idx, 4, STEP_UNTIL, STEP, cnt, w);
         }
         // Past 24: same scalar loop as the generic path.
         for (int i = STEP_UNTIL; i < cnt; i++) {
-            writeIndex(i, idx);
+            w = writeIndex(i, idx, w);
         }
+        return w;
     }
 
     /**
      * Literal port of {@code write_indexes_stepped<START, END, STEP>}: write {@code STEP} indexes
      * at {@code START} unconditionally, then recurse at {@code START + STEP} while
-     * {@code START + STEP < END} and {@code START + STEP < cnt}.
+     * {@code START + STEP < END} and {@code START + STEP < cnt}. Returns the live word.
      */
-    private void writeIndexesSteppedRange(long idx, int start, int end, int step, int cnt) {
-        for (int s = 0; s < step; s++) {
-            writeIndex(start + s, idx);
-        }
-        if (start + step < end && start + step < cnt) {
-            writeIndexesSteppedRange(idx, start + step, end, step, cnt);
+    private long writeIndexesSteppedRange(long idx, int start, int end, int step, int cnt, long w) {
+        int s = start;
+        while (true) {
+            for (int k = 0; k < step; k++) {
+                w = writeIndex(s + k, idx, w);
+            }
+            if (s + step < end && s + step < cnt) {
+                s += step;
+            } else {
+                return w;
+            }
         }
     }
 }
