@@ -35,6 +35,13 @@ public final class JsonIterator {
     /** Whether parsing an unpadded buffer. */
     private final boolean unpadded;
 
+    /**
+     * The structural-indexes segment, cached from {@code domParser.structuralIndexes()}. It is read
+     * on every {@link #advance()}/{@link #peek()} (i.e. per token), so caching the reference avoids
+     * walking the {@code domParser} field chain each time.
+     */
+    private final MemorySegment structuralIndexes;
+
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
 
     /**
@@ -72,6 +79,7 @@ public final class JsonIterator {
     public JsonIterator(DomParserImpl domParser, long startStructuralIndex) {
         this.domParser = domParser;
         this.buf = domParser.buf();
+        this.structuralIndexes = domParser.structuralIndexes();
         this.nextStructuralByteOffset = startStructuralIndex * 4L;
         this.unpadded = domParser.unpadded();
         this.isArray = FLAT_WALK ? new boolean[(int) domParser.maxDepth() + 2] : null;
@@ -93,7 +101,7 @@ public final class JsonIterator {
     }
 
     private MemorySegment structuralIndexes() {
-        return domParser.structuralIndexes();
+        return structuralIndexes;
     }
 
     private int currentStructuralIndex() {
