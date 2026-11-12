@@ -374,7 +374,7 @@ public final class JsonIterator {
                             }
                             break;
                         default:
-                            ec = builder.visitPrimitive(this, value);
+                            ec = builder.visitPrimitive(this, value, cv);
                             if (ec != ErrorCode.SUCCESS) {
                                 return ec;
                             }
@@ -469,7 +469,7 @@ public final class JsonIterator {
                             }
                             break;
                         default:
-                            ec = builder.visitPrimitive(this, value);
+                            ec = builder.visitPrimitive(this, value, cv);
                             if (ec != ErrorCode.SUCCESS) {
                                 return ec;
                             }
@@ -559,7 +559,7 @@ public final class JsonIterator {
                     }
                     break;
                 default:
-                    nested = builder.visitPrimitive(this, value);
+                    nested = builder.visitPrimitive(this, value, cv);
                     break;
             }
             if (nested != ErrorCode.SUCCESS) {
@@ -635,7 +635,7 @@ public final class JsonIterator {
                     }
                     break;
                 default:
-                    nested = builder.visitPrimitive(this, value);
+                    nested = builder.visitPrimitive(this, value, cv);
                     break;
             }
             if (nested != ErrorCode.SUCCESS) {

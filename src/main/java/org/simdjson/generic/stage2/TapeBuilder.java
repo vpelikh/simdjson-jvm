@@ -129,8 +129,9 @@ public final class TapeBuilder {
         return ErrorCode.SUCCESS;
     }
 
-    ErrorCode visitPrimitive(JsonIterator iter, long valueOffset) {
-        int c = byteAt(iter.buf(), valueOffset);
+    ErrorCode visitPrimitive(JsonIterator iter, long valueOffset, int c) {
+        // `c` is the value's first byte, already read by the walk to decide it is a primitive, so
+        // the FFM read is not repeated here.
         // Most scalars are strings or numbers. The digit check (`c-'0') < 10` already
         // catches '-' too (45-48 = -3 < 10), so the C++ `|| *value == '-'` is redundant.
         if (c == '"') {
