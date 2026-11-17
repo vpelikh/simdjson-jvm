@@ -2,14 +2,46 @@
 
 A Java port of the [simdjson](https://github.com/simdjson/simdjson) C++ JSON parser.
 
-# Usage
+The port follows the upstream simdjson design, mirroring the C++
+implementation step by step. Work proceeds in small, focused increments.
+
+## Usage
 
 Requires JDK 25 (the project's toolchain). The Vector API (`jdk.incubator.vector`) is a hard
 module dependency, so run with `--add-modules=jdk.incubator.vector` (the FFM padded buffers also
 need `--enable-native-access=ALL-UNNAMED`). Every snippet below is exercised by
 `org.simdjson.examples.ReadmeApiExamplesTest`.
 
+### Which API should I use?
+
+| You want to... | Use | Why |
+|---|---|---|
+| Read a few fields, once | **On-Demand** (`OnDemandParser`) | Lazy; only the bytes you touch are decoded, lowest allocation |
+| Navigate freely / many passes | **DOM** (`DomParser`) | Fully materialized; random access and repeated traversal |
+| Parse an NDJSON / JSON-seq stream | **Document stream** (`parseMany` / `iterateMany`) | Batched, bounded memory; one document at a time |
+| Map JSON into records/POJOs | **Convert** (`JsonConverter`, or on-demand `deserialize`) | Reflection binding, no manual navigation |
+| Typed read of one value at a path | **Compile-time JSON** (`CompileTimeJson`) | Reified generics (`List<Point>`) without a wrapper type |
+| Build JSON | **Builder** (`JsonBuilder`) | Allocation-light string writer with escaping |
+| Beautify JSON for humans | **Fractured JSON** (`FracturedJson`) | Fractured layout (tables, inline/expanded) |
+| Strip whitespace / validate UTF-8 only | **Free functions** (`Simdjson.minify`, `validateUtf8`) | No parse at all |
+
+Rule of thumb: **DOM** when you need the document as a tree; **On-Demand** when you consume it
+once, top to bottom, or only need part of it; **Convert/CompileTimeJson** when the destination is
+a typed Java object rather than raw JSON navigation.
+
 ### Free functions
+
+**What.** `Simdjson.minify(buf, len, dst)` copies a document into `dst` with insignificant
+whitespace removed; `Simdjson.validateUtf8(buf)` checks UTF-8 well-formedness. Neither builds a
+parse tree.
+
+**When to use.** Minify to shrink a document you will store or forward without re-parsing it; the
+free-function minify is cheaper than parse-then-serialize. Validate when a document only needs a
+correctness/encoding gate, not its contents.
+
+**Notes.** `minify` does not validate JSON structure, only removes whitespace outside strings, so
+it can be applied to slightly malformed input. `dst` must hold up to `len + SIMDJSON_PADDING`
+bytes; the return value is the number of bytes written.
 
 ```java
 import org.simdjson.Simdjson;
@@ -27,9 +59,17 @@ try (Arena arena = Arena.ofConfined()) {
 
 ### Padded inputs
 
-`PaddedInput` / `PaddedString` / `PaddedMemoryMap` own a buffer with `SIMDJSON_PADDING` trailing
-bytes so the SIMD readers can over-read. Use `PaddedString` for Strings, `PaddedMemoryMap` for
-large files, and `PaddedInput.of(byte[])` to wrap an array.
+**What.** `PaddedInput`, `PaddedString`, and `PaddedMemoryMap` own a byte buffer with
+`SIMDJSON_PADDING` trailing bytes; `PaddedStringView` is a borrowed, zero-copy slice of one.
+The SIMD readers may over-read up to the padding, which is why the padding is required.
+
+**When to use.** Use `PaddedString` for an in-memory `String`/`byte[]` you control, and
+`PaddedMemoryMap` for large files (memory-mapped, no full copy). Prefer passing these over
+`parse(byte[])`, which copies into the parser's own padded buffer on every call.
+
+**Notes.** `PaddedInput.of(byte[])`/`PaddedInput.of(byte[], length)` wrap an existing array by
+copying it into a padded buffer; `asView()` then borrows it. All are `AutoCloseable` and free
+their memory on `close()`. A view must not outlive the buffer that owns it.
 
 ```java
 import org.simdjson.PaddedInput;
@@ -47,6 +87,18 @@ try (PaddedString json = PaddedString.load("twitter.json")) {
 ```
 
 ### DOM API
+
+**What.** `DomParser.parse(...)` runs stage 1 + stage 2 and returns a `DomElement` tree backed
+by the parser's tape. `DomElement`, `DomArray`, `DomObject` navigate it; `Document` is an
+optional reusable buffer owner.
+
+**When to use.** When you need random access, repeated traversal, or to hand a document around as
+a tree. It is the most convenient API and the right default when parse cost is not the bottleneck.
+
+**Notes.** A `DomParser` is reusable and its returned elements stay valid only until the next
+`parse` on that parser (or `close()`). Reuse one parser across calls instead of allocating per
+document. `parse(String)`/`parse(byte[])` copy into the parser buffer; `parse(PaddedInput)` uses
+the provided padded buffer.
 
 ```java
 import org.simdjson.dom.*;
@@ -71,7 +123,8 @@ try (DomParser parser = new DomParser()) {
 }
 ```
 
-Iterate arrays (forward and, allocation-free, in reverse) and objects:
+**Iterating.** `DomArray` iterates forward and, via `reversed()`/`reverseIterator()`,
+allocation-free in reverse. `DomObject` iterates `KeyValuePair` records (unescaped key + value).
 
 ```java
 try (DomParser parser = new DomParser()) {
@@ -87,14 +140,16 @@ try (DomParser parser = new DomParser()) {
 }
 ```
 
-JSONPath queries with `$[*]` wildcards return a list:
+**JSONPath.** `JsonPathQuery.query` evaluates a path and returns a `List<DomElement>`; `$[*]`
+wildcards fan out. Use `isValid` to pre-check user-supplied paths.
 
 ```java
 List<DomElement> makes = JsonPathQuery.query(root, "$[*].make");
 boolean ok = JsonPathQuery.isValid("$.store.book[0].title");
 ```
 
-`Document` is a reusable tape/string buffer when you want to avoid re-allocating per parse:
+**Reusing a `Document`.** `parseIntoDocument` reuses the same tape/string buffers across parses,
+avoiding per-parse allocation when you parse repeatedly and discard the previous result.
 
 ```java
 try (DomParser parser = new DomParser(); Document document = new Document()) {
@@ -104,6 +159,18 @@ try (DomParser parser = new DomParser(); Document document = new Document()) {
 ```
 
 ### Document stream (NDJSON / JSON sequences)
+
+**What.** `DomParser.parseMany` and `OnDemandParser.iterateMany` return a stream that yields one
+document at a time from a concatenated buffer (NDJSON, JSON lines, RFC 7464 sequences, comma
+lists).
+
+**When to use.** Log/telemetry ingestion and any file with many JSON values where loading the
+whole thing as one document is wrong. It bounds memory to roughly one batch, not the whole input.
+
+**Notes.** `StreamFormat` selects the framing and buys correctness/speed: `WHITESPACE_DELIMITED`
+is the general default; `NEWLINE_DELIMITED` is faster because a document cannot contain a raw
+line feed; `COMMA_DELIMITED_ARRAY` unwraps a single outer array; `JSON_SEQUENCE` handles RFC 7464
+`RS`-delimited streams. Pick the narrowest format that matches your data.
 
 ```java
 import org.simdjson.StreamFormat;
@@ -118,13 +185,20 @@ try (DomParser parser = new DomParser();
 }
 ```
 
-`StreamFormat` selects the framing: `WHITESPACE_DELIMITED` (default, NDJSON/JSONL),
-`NEWLINE_DELIMITED`, `COMMA_DELIMITED`, `COMMA_DELIMITED_ARRAY` (a single outer array), and
-`JSON_SEQUENCE` (RFC 7464, `RS`-delimited).
-
 ### On-Demand API
 
-Lazy, incremental access. `iterate` returns a document you navigate without materializing a DOM.
+**What.** `OnDemandParser.iterate(...)` returns a lazily-decoded document. Nothing is turned into
+a tree; each accessor resumes the tape walk from where it is.
+
+**When to use.** The best default for single-pass reads and large documents: fields you never
+touch are never decoded, and there is no tree allocation. Ideal for extracting a handful of keys
+out of a big payload.
+
+**Notes.** On-demand is forward-only and consuming: reading a value advances the iterator, so an
+object is read in field order. When you must look back at an already-passed field, save
+`getCurrentPosition()` and `revertPosition(...)` instead of re-parsing. Prefer the narrow typed
+getters (`getUint32`, `getInt64`, ...) over `getDouble` where the number type is known; the
+`*InString` variants read numbers that are encoded as strings.
 
 ```java
 import org.simdjson.ondemand.*;
@@ -145,7 +219,11 @@ try (OnDemandParser parser = new OnDemandParser()) {
 }
 ```
 
-Explicit container views, ordered-field recovery, and field iteration:
+**Ordered-field recovery.** After `findField` consumes past a field, `revertPosition` rewinds to
+a saved position without a full rescan, so a missed optional key stays cheap to recover.
+
+**Field walking.** `KeySelector` + `forEach` visits only matched keys in a single pass and can
+abort early by returning a non-`SUCCESS` `ErrorCode`; `OnDemandField.unescapedKey()` yields the key.
 
 ```java
 OnDemandObject obj = parser.iterate("{\"a\":1,\"b\":2,\"c\":3}").getObject();
@@ -168,7 +246,10 @@ OnDemandField field = obj.iterator().next();
 String key = field.unescapedKey();
 ```
 
-Generic deserialization to Java objects (scalars, collections, records/POJOs):
+**Deserialization.** `OnDemandValue.deserialize(Deserializer<T>)` maps a value to a Java object.
+Use the built-ins from `StdDeserializer` (scalars, `List`, `Map`, `Optional`) or
+`StdDeserializer.forClass(Type)` for records/POJOs. Note the boxed-list form: use
+`forList(forInteger())` for `List<Integer>`, and `forListOf(Type.class)` for `List<Record>`.
 
 ```java
 import org.simdjson.ondemand.StdDeserializer;
@@ -185,7 +266,7 @@ Point p = parser.iterate("{\"x\":1,\"y\":2}")
         .deserialize(StdDeserializer.forClass(Point.class));
 ```
 
-On-demand document stream (`iterateMany`) mirrors `parseMany`:
+**Streaming.** `iterateMany` mirrors `parseMany` for the on-demand backend.
 
 ```java
 try (OnDemandParser parser = new OnDemandParser()) {
@@ -196,6 +277,16 @@ try (OnDemandParser parser = new OnDemandParser()) {
 ```
 
 ### Builder API
+
+**What.** `JsonBuilder` writes JSON through begin/end object/array, field and value calls;
+`JsonStringBuilder` is the underlying growing string buffer.
+
+**When to use.** Generating JSON from scratch or assembling it incrementally, with correct string
+escaping handled for you. Cheaper than building intermediate Java maps and serializing them.
+
+**Notes.** Fields and values are appended in call order; nesting is explicit. String values are
+escaped automatically; `addRawValue`/`addFieldRaw` splice pre-serialized JSON verbatim (the caller
+owns its validity).
 
 ```java
 import org.simdjson.builder.JsonBuilder;
@@ -211,9 +302,20 @@ String json = new JsonBuilder()
 
 Also: `addFieldNull`, `addField(double/boolean)`, `addFieldRaw`, `addFieldObject`/`addFieldArray`,
 and the array-side `addValue*` / `addStringValue` / `addRawValue` / `addValueNull`.
-`JsonStringBuilder` is the lower-level string sink.
 
 ### Fractured JSON
+
+**What.** A formatter that lays JSON out for humans by choosing per-container inline, compact
+multiline, expanded, or column-aligned table layouts. `FracturedJson` formats a DOM node or a raw
+JSON string; `FracturedJsonBuilder` is the streaming form.
+
+**When to use.** Pretty-printing already-valid JSON for logs, dashboards, or config review, where
+plain `prettify()` is too verbose (especially arrays of uniform objects). Not a general-purpose
+serializer: it does not change data, only spacing.
+
+**Notes.** `FracturedJsonOptions` tunes the behavior (max line length, inline complexity, number
+alignment, padding). Defaults are sensible; reach for the options only when a specific layout is
+required.
 
 ```java
 import org.simdjson.dom.FracturedJson;
@@ -233,6 +335,19 @@ String out = builder.str();
 ```
 
 ### Serialization and JSON ⇄ POJO
+
+**What.** `JsonSerializer.toJson` maps Java objects to JSON; `JsonConverter` maps JSON to Java
+objects (records, POJOs, collections, `Optional`, enums) either from a string, a `DomElement`, or
+an `OnDemandDocument`.
+
+**When to use.** When the destination is a typed Java object and you would otherwise hand-write
+navigation and coercion. `JsonConverter.fromOnDemand` gives you the typed result with the
+on-demand low allocation.
+
+**Notes.** Binding is by name; use `@JsonName` when the JSON key differs from the member name
+(there is no implicit snake_case mapping), `@JsonAlias` for alternates, `@JsonIgnore` to skip,
+`@JsonDefaultValue` for missing values. Generic targets need a `TypeReference`.
+`OnDemandSerialization` re-emits an on-demand node without going through the DOM.
 
 ```java
 import org.simdjson.builder.JsonSerializer;
@@ -262,12 +377,22 @@ JsonConverter.fromOnDemand(onDemandDoc, Car.class);
 String raw = org.simdjson.ondemand.OnDemandSerialization.toJsonString(onDemandDoc);
 ```
 
-Binding annotations: `@JsonName`, `@JsonAlias`, `@JsonIgnore`, `@JsonDefaultValue`,
-`@JsonInclude`, `@JsonNaming` (+ `CaseStyle`), `@JsonFlatten`, `@JsonTransparent`,
-`@JsonDenyUnknownFields`. Note: `@JsonName` is required when the JSON key differs from the
-component/field name (e.g. `tire_pressure` vs `tirePressure`).
+Other binding annotations: `@JsonInclude`, `@JsonNaming` (+ `CaseStyle`), `@JsonFlatten`,
+`@JsonTransparent`, `@JsonDenyUnknownFields`.
 
 ### Compile-time JSON (reified typed access)
+
+**What.** `CompileTimeJson` parses or extracts a typed value using a `Class` or a reified
+`TypeReference`, and adds path/pointer accessors that return the target type directly. It is the
+Java analogue of the C++ compile-time JSON accessors, implemented with reflection.
+
+**When to use.** When you want a typed value at a known path, including generic targets like
+`List<Point>`, without declaring a wrapper record or navigating by hand. `reader(...)` gives a
+reusable, pre-compiled accessor for a hot path.
+
+**Notes.** `parse` types a whole literal; `extract` reads a JSONPath out of an on-demand value and
+deserializes it; `extractPointer` uses a JSON pointer. Because on-demand is consuming, extract on a
+fresh `iterate` per read unless you rewind.
 
 ```java
 import org.simdjson.convert.CompileTimeJson;
@@ -292,8 +417,16 @@ Point fromReader = reader.read(parser.iterate(DOC).getValue());
 
 ### Error handling
 
-The DOM/on-demand APIs throw `SimdjsonError`, carrying an `ErrorCode`. In the no-exceptions style,
-containers also return `ErrorCode` values (e.g. `forEach`).
+**What.** Parse and access failures surface as `SimdjsonError` (a `RuntimeException`) carrying an
+`ErrorCode`. Some container operations instead return an `ErrorCode` for callers that avoid
+exceptions.
+
+**When to use.** Catch `SimdjsonError` around `parse`/`iterate`, or check the returned `ErrorCode`
+from `forEach` when you want error propagation without exceptions.
+
+**Notes.** `ErrorCode.isError()`/`isFatal()` classify the code; `errorMessage()` is human-readable.
+Distinguish "no such field" (`NO_SUCH_FIELD`) from a type mismatch (`INCORRECT_TYPE`) when
+validating input.
 
 ```java
 import org.simdjson.ErrorCode;
