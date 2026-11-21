@@ -57,3 +57,6 @@ crash-*
 
 # Git worktrees (local experiment checkouts)
 .worktrees/
+
+# JMH text-format results (build/results/jmh holds the JSON runs)
+jmh-result.text
