@@ -87,4 +87,33 @@ class ScalarUtf8DifferentialTest {
             assertEquals(simd, scalar(d, n), "t=" + t + " n=" + n);
         }
     }
+
+    /**
+     * Multi-byte sequences that straddle a 64-byte SIMD block edge: the SIMD kernel carries
+     * continuation state across blocks via its {@code prev} shift, while the scalar scanner
+     * carries it in its own state machine. Both must classify identically at every alignment.
+     */
+    @Test
+    void agreesOnSequencesCrossingBlockBoundaries() {
+        byte[][] seqs = {
+                {(byte) 0xC3, (byte) 0xA9},                         // é (2-byte, valid)
+                {(byte) 0xE2, (byte) 0x82, (byte) 0xAC},            // € (3-byte, valid)
+                {(byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80}, // 😀 (4-byte, valid)
+                {(byte) 0xE2, (byte) 0x82, (byte) 0x41},            // bad continuation
+                {(byte) 0xF0, (byte) 0x9F, (byte) 0x98},            // truncated 4-byte
+                {(byte) 0x80},                                      // lone continuation
+                {(byte) 0xE0, (byte) 0x80, (byte) 0x80},            // overlong 3-byte
+        };
+        for (byte[] seq : seqs) {
+            for (int base = 0; base < 200; base++) {
+                byte[] d = new byte[base + seq.length];
+                java.util.Arrays.fill(d, (byte) 'a');
+                System.arraycopy(seq, 0, d, base, seq.length);
+                int n = d.length;
+                boolean simd = simd(d, n);
+                assertEquals(simd, scalar(d, n),
+                        "seq=" + java.util.Arrays.toString(seq) + " base=" + base + " n=" + n);
+            }
+        }
+    }
 }
