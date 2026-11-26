@@ -158,6 +158,14 @@ public final class CppBaselineComparison {
                 sizes.put(file, Files.size(path));
             }
         }
+        if (!Files.isRegularFile(jmhResults)) {
+            System.err.println("missing JMH results: " + jmhResults);
+            System.err.println("run a JMH JSON benchmark first, e.g.:");
+            System.err.println("  ./gradlew jmh -Pjmh.include='.*ParseBenchmark.parse$' -Pjmh.resultFormat=JSON");
+            System.err.println("then re-run: ./gradlew compareToCpp");
+            System.exit(2);
+            return;
+        }
         Map<String, Double> jmhThroughput = RegressionReport.readThroughputs(jmhResults);
         Map<String, Double> javaGbs = javaGigabytesPerSecond(jmhThroughput, sizes);
         System.out.print(report(baselines, javaGbs, sizes));
