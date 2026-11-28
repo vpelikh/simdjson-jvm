@@ -1,5 +1,5 @@
 /**
- * simdjson-java: a Java port of the simdjson library.
+ * simdjson-jvm: a Java port of the simdjson library.
  *
  * <p>A high-performance JSON parser. Uses the Java Foreign Function &amp; Memory API
  * ({@code java.base}'s {@code java.lang.foreign}) for native, padded buffers, and the

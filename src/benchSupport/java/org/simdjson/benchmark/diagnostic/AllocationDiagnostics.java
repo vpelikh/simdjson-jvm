@@ -32,7 +32,7 @@ import java.util.Locale;
  * <p>Run:
  * <pre>
  *   java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
- *        -cp build/libs/simdjson-java-jmh.jar \
+ *        -cp build/libs/simdjson-jvm-jmh.jar \
  *        org.simdjson.benchmark.diagnostic.AllocationDiagnostics [file] [iterations]
  * </pre>
  */

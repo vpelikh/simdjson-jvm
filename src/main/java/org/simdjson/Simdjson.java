@@ -6,7 +6,7 @@ import org.simdjson.generic.stage1.Utf8Validator;
 import java.lang.foreign.MemorySegment;
 
 /**
- * Top-level entry points for the simdjson-java library.
+ * Top-level entry points for the simdjson-jvm library.
  *
  * <p>Port of the free functions in the C++ {@code implementation.h} /
  * {@code src/implementation.cpp}, specifically the {@code minify} and

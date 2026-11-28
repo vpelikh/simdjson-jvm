@@ -1,1 +1,1 @@
-rootProject.name = "simdjson-java"
+rootProject.name = "simdjson-jvm"

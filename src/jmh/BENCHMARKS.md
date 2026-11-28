@@ -1,6 +1,6 @@
-# simdjson-java benchmarks
+# simdjson-jvm benchmarks
 
-JMH benchmark suite for `simdjson-java`, ported from the C++ `c++/benchmark/` layout.
+JMH benchmark suite for `simdjson-jvm`, ported from the C++ `c++/benchmark/` layout.
 
 ## Layout
 
@@ -87,12 +87,12 @@ the same corpus.
 
 Results are written to `build/results/jmh/results.json` (JSON format by default).
 
-The packaged suite is `build/libs/simdjson-java-jmh.jar`. It needs the vector module and native
+The packaged suite is `build/libs/simdjson-jvm-jmh.jar`. It needs the vector module and native
 access (the JVM launcher ignores manifest `Add-Modules`):
 
 ```bash
 java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
-     -jar build/libs/simdjson-java-jmh.jar KostyaBenchmark -wi 2 -i 3 -f 1
+     -jar build/libs/simdjson-jvm-jmh.jar KostyaBenchmark -wi 2 -i 3 -f 1
 ```
 
 Validate the benchmarks through their public interfaces (faster than a JMH run):
@@ -141,7 +141,7 @@ input size because the `Simd8` Vector API wrapper constructs one object per oper
 
 ```bash
 java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
-     -cp build/libs/simdjson-java-jmh.jar \
+     -cp build/libs/simdjson-jvm-jmh.jar \
      org.simdjson.benchmark.diagnostic.AllocationDiagnostics twitter.json 1000
 ```
 
@@ -192,7 +192,7 @@ pid) in the filename: `jmhProfileJfr` leaves a valid recording per process in `b
 `org.simdjson.benchmark.vector.VectorWidth` reports the effective width:
 
 ```bash
-java --add-modules=jdk.incubator.vector -cp build/libs/simdjson-java-jmh.jar \
+java --add-modules=jdk.incubator.vector -cp build/libs/simdjson-jvm-jmh.jar \
      org.simdjson.benchmark.vector.VectorWidth
 # vector width: preferred=128 bits (byte=128, short=128, int=128, float=128), requested=auto (JVM default)
 ```

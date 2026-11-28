@@ -94,7 +94,7 @@ class PaddedStringTest {
     @Test
     void missingFileReturnsIoError() {
         Path missing = Path.of(System.getProperty("java.io.tmpdir"),
-                "simdjson-java-no-such-file-" + java.util.UUID.randomUUID());
+                "simdjson-jvm-no-such-file-" + java.util.UUID.randomUUID());
         SimdjsonError e = assertThrows(SimdjsonError.class, () -> PaddedString.load(missing));
         assertEquals(ErrorCode.IO_ERROR, e.error());
     }

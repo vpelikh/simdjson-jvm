@@ -66,5 +66,5 @@ done
 
 echo
 echo "baseline written to $out"
-echo "compare with: java -cp build/libs/simdjson-java-jmh.jar \\"
+echo "compare with: java -cp build/libs/simdjson-jvm-jmh.jar \\"
 echo "  org.simdjson.benchmark.baseline.CppBaselineComparison $out build/results/jmh/results.json $data_dir"

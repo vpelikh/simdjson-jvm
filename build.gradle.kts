@@ -159,7 +159,7 @@ tasks.named<me.champeau.jmh.JmhBytecodeGeneratorTask>("jmhRunBytecodeGenerator")
 // The executable jar needs the vector module and native access; the JVM launcher ignores manifest
 // Add-Modules, so document the flags rather than pretending the jar is self-launching:
 //   java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
-//        -jar build/libs/simdjson-java-jmh.jar <benchmark>
+//        -jar build/libs/simdjson-jvm-jmh.jar <benchmark>
 
 
 // ---------------------------------------------------------------------------

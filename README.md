@@ -1,4 +1,4 @@
-# simdjson-java
+# simdjson-jvm
 
 A Java port of the [simdjson](https://github.com/simdjson/simdjson) C++ JSON parser.
 
