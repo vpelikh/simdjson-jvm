@@ -455,7 +455,7 @@ The library is published to Maven Central as `io.github.vpelikh:simdjson-jvm` by
 
   ```kotlin
   repositories { maven("https://central.sonatype.com/repository/maven-snapshots/") }
-  dependencies { implementation("io.github.vpelikh:simdjson-jvm:0.0.1-SNAPSHOT") }
+  dependencies { implementation("io.github.vpelikh:simdjson-jvm:0.1.1-SNAPSHOT") }
   ```
 
 * **Releases** — run the *Publish* workflow manually ("Run workflow"):
