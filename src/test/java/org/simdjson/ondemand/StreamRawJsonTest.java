@@ -20,10 +20,10 @@ class StreamRawJsonTest {
             for (OnDemandDocument d : stream) {
                 got.add(d.rawJson());
             }
-            // In a document stream, raw_json spans to the next structural and thus includes the
-            // trailing separator (newline) -- matching the C++ ondemand document_stream raw_json
-            // output: [{"a":1}\n][[1,2]\n][42\n].
-            assertEquals(List.of("{\"a\":1}\n", "[1,2]\n", "42\n"), got);
+            // raw_json() ends on the last byte of each document: it includes neither the white
+            // space that follows it nor any following document: the span stops at the closing
+            // bracket / end of the scalar token, not at the start of the next token.
+            assertEquals(List.of("{\"a\":1}", "[1,2]", "42"), got);
         }
     }
 

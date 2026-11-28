@@ -357,6 +357,44 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code raw_json_ends_on_the_document}
+     * (ondemand_document_stream_tests.cpp): raw_json() on each document of a stream ends on the
+     * last byte of that document — it includes neither the white space or separator that follows
+     * it nor, when a truncated document follows, that document.
+     */
+    @Test
+    void rawJsonEndsOnTheDocument() {
+        Object[][] cases = {
+            {StreamFormat.WHITESPACE_DELIMITED, "true [1] false {\"a\":1}  \"s\" \n",
+                List.of("true", "[1]", "false", "{\"a\":1}", "\"s\""), 0L},
+            {StreamFormat.WHITESPACE_DELIMITED, "1\n[2]\n{\"b\":3}\n\"x y\"\n",
+                List.of("1", "[2]", "{\"b\":3}", "\"x y\""), 0L},
+            {StreamFormat.WHITESPACE_DELIMITED, "1[2]\"s\"{\"k\":1}\"a\\\"b\" \"c\\\\\" -1.5e3",
+                List.of("1", "[2]", "\"s\"", "{\"k\":1}", "\"a\\\"b\"", "\"c\\\\\"", "-1.5e3"), 0L},
+            {StreamFormat.WHITESPACE_DELIMITED, "1 \"a b\" [2,", List.of("1", "\"a b\""), 3L},
+            {StreamFormat.WHITESPACE_DELIMITED, "[1]  [2,", List.of("[1]"), 3L},
+            {StreamFormat.COMMA_DELIMITED, "1, [2] , {\"c\":3},\"q\" ,4",
+                List.of("1", "[2]", "{\"c\":3}", "\"q\"", "4"), 0L},
+            {StreamFormat.COMMA_DELIMITED, "1, \"a\", [2,", List.of("1", "\"a\""), 3L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e1\n\u001e[2]\n\u001e\"s\"\n\u001e{\"d\":4}\n",
+                List.of("1", "[2]", "\"s\"", "{\"d\":4}"), 0L},
+        };
+        try (OnDemandParser parser = new OnDemandParser()) {
+            for (Object[] c : cases) {
+                StreamFormat format = (StreamFormat) c[0];
+                byte[] json = ((String) c[1]).getBytes(StandardCharsets.UTF_8);
+                List<String> got = new ArrayList<>();
+                OnDemandDocumentStream stream = parser.iterateMany(json, 1_000_000L, format);
+                for (OnDemandDocument doc : stream) {
+                    got.add(doc.rawJson());
+                }
+                assertEquals(c[2], got, "input: " + c[1]);
+                assertEquals(c[3], stream.truncatedBytes(), "truncated for " + c[1]);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test

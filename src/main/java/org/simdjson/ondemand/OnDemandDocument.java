@@ -540,7 +540,10 @@ public final class OnDemandDocument {
      * Consume the whole document and return it as the raw JSON text it was parsed from.
      *
      * <p>Port of {@code document::raw_json()}: consumes the document (invalidating any values)
-     * and returns the exact bytes of the JSON document as a string.
+     * and returns the exact bytes of the JSON document as a string. It starts at the first byte
+     * of the document and ends at its last byte: it does not include the white space that
+     * follows the document, nor, in a document_stream, the separators or the documents that
+     * follow it.
      *
      * @return the raw JSON document text
      * @throws SimdjsonError if the document cannot be consumed
@@ -552,16 +555,59 @@ public final class OnDemandDocument {
         if (e != ErrorCode.SUCCESS) {
             throw new SimdjsonError(e);
         }
-        // After consume, the iterator sits just past the document; its current structural
-        // offset is the one-past-the-end byte offset (the document length for a root at 0).
-        long end = iterOrThrow().peekCurrent();
+        // Mirror of C++ document::raw_json(): after consume() the iterator points at the token
+        // after the document. In a document_stream that is the next document, past white space
+        // and separators, or the end of the input when a truncated document follows; we end on
+        // the last byte of this document instead.
+        JsonIterator j = iterOrThrow();
+        MemorySegment in = j.buf();
+        long end;
+        int first = in.get(ValueLayout.JAVA_BYTE, start) & 0xff;
+        if (first == '{' || first == '[') {
+            // The last token consumed is the closing brace or bracket: end on it rather than
+            // on the next token, which may follow white space.
+            end = structuralOffset(j.position() - 1) + 1;
+        } else {
+            // A scalar is a single token: a string ends at its closing quote, anything else at
+            // the first white space, structural character, quote, RS (0x1E) or NUL.
+            long nextToken = j.peekCurrent();
+            end = start + 1;
+            if (first == '"') {
+                while (end < nextToken) {
+                    int c = in.get(ValueLayout.JAVA_BYTE, end++) & 0xff;
+                    if (c == '\\') {
+                        end++;
+                    } else if (c == '"') {
+                        break;
+                    }
+                }
+                if (end > nextToken) {
+                    end = nextToken;
+                }
+            } else {
+                while (end < nextToken) {
+                    int c = in.get(ValueLayout.JAVA_BYTE, end) & 0xff;
+                    if (org.simdjson.internal.JsonCharUtilsTables.structural_or_whitespace[c]
+                            || c == '"' || c == 0x1E || c == 0) {
+                        break;
+                    }
+                    end++;
+                }
+            }
+        }
         int len = (int) (end - start);
         if (len < 0) {
             throw new SimdjsonError(ErrorCode.UNEXPECTED_ERROR);
         }
         byte[] bytes = new byte[len];
-        MemorySegment.copy(iterOrThrow().buf(), ValueLayout.JAVA_BYTE, start, bytes, 0, len);
+        MemorySegment.copy(in, ValueLayout.JAVA_BYTE, start, bytes, 0, len);
         return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** The byte offset stored in the structural-index slot {@code position}, as {@code token.peek(delta)} does. */
+    private long structuralOffset(int position) {
+        return iterOrThrow().parser().implementation().structuralIndexes()
+                .get(ValueLayout.JAVA_INT_UNALIGNED, (long) position * 4) & 0xffffffffL;
     }
 
     /**

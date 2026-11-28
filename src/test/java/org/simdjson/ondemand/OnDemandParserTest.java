@@ -242,7 +242,7 @@ class OnDemandParserTest {
         }
     }
 
-    // ------------------------------------------------------------------ arrays
+    // ------------------------------------------------------------------ scalars / raw_json
 
     /**
      * Mirror of the C++ {@code root_bool_rejects_invalid_fifth_char}
@@ -280,6 +280,42 @@ class OnDemandParserTest {
             assertEquals(true, parser.iterate("{\"a\":true}").atKey("a").getBool());
         }
     }
+
+    /**
+     * Mirror of the C++ {@code raw_json_ends_on_the_value} (ondemand_misc_tests.cpp):
+     * document::raw_json() ends on the last byte of the value — never on the white space that
+     * follows it, nor on the next token; array/value raw_json end on their closing bracket too.
+     */
+    @Test
+    void rawJsonEndsOnTheValue() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String[][] documents = {
+                {"  [1,2]  \n", "[1,2]"},
+                {" {\"a\" : 1}\n\n", "{\"a\" : 1}"},
+                {" 42 ", "42"},
+                {"-1.5e3\t", "-1.5e3"},
+                {" true\r\n", "true"},
+                {" \"str ing\"  ", "\"str ing\""},
+                {"\"a\\\"b\" ", "\"a\\\"b\""},
+                {"\"c\\\\\" ", "\"c\\\\\""},
+            };
+            for (String[] d : documents) {
+                assertEquals(d[1], parser.iterate(d[0]).rawJson(), d[0]);
+            }
+            String json = "[ [1] , {\"a\":1}\n, [ ] ,{ } ]";
+            String[] expected = {"[1]", "{\"a\":1}", "[ ]", "{ }"};
+            OnDemandDocument doc = parser.iterate(json);
+            int i = 0;
+            for (OnDemandValue v : doc.getArray()) {
+                assertTrue(i < expected.length);
+                assertEquals(expected[i], v.rawJson());
+                i++;
+            }
+            assertEquals(4, i);
+        }
+    }
+
+    // ------------------------------------------------------------------ arrays
 
     @Test
     void arrayIteration() {
