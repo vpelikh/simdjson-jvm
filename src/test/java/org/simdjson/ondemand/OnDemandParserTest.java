@@ -244,6 +244,43 @@ class OnDemandParserTest {
 
     // ------------------------------------------------------------------ arrays
 
+    /**
+     * Mirror of the C++ {@code root_bool_rejects_invalid_fifth_char}
+     * (ondemand_misc_tests.cpp): get_root_bool() compares only four characters, so the fifth
+     * character of "false" must be validated separately — malformed roots such as "falsx",
+     * "fals1" or "fals " must yield INCORRECT_TYPE instead of being accepted as false.
+     */
+    @Test
+    void rootBoolRejectsInvalidFifthChar() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            for (String bad : List.of("falsx", "fals1", "fals ")) {
+                assertEquals(ErrorCode.INCORRECT_TYPE,
+                        assertThrows(SimdjsonError.class, () -> parser.iterate(bad).getBool()).error(),
+                        bad);
+            }
+        }
+    }
+
+    /**
+     * Companion pin for the same fix: value_iterator::get_root_bool() and parse_bool() validate
+     * the whole literal — {@code str4ncmp(json, "fals") == 0 && json[4] == 'e'} — so a token
+     * missing the leading {@code f} must never pass as false, neither at document root nor as a
+     * field value.
+     */
+    @Test
+    void boolRejectsTokenWithoutLeadingFalse() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class,
+                            () -> parser.iterate("palse").getBool()).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class,
+                            () -> parser.iterate("{\"a\":palse}").atKey("a").getBool()).error());
+            assertEquals(false, parser.iterate("false").getBool());
+            assertEquals(true, parser.iterate("{\"a\":true}").atKey("a").getBool());
+        }
+    }
+
     @Test
     void arrayIteration() {
         try (OnDemandParser parser = new OnDemandParser()) {

@@ -26,8 +26,8 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
 
     /** Little-endian {@code uint32} of {@code "true"}, matching AtomParsing. */
     private static final int ATOM_TRUE = 0x65757274;
-    /** Little-endian {@code uint32} of {@code "alse"} (the tail of "false"). */
-    private static final int ATOM_ALSE = 0x65736c61;
+    /** Little-endian {@code uint32} of {@code "fals"} (the head of "false"). */
+    private static final int ATOM_FALS = 0x736c6166;
     /** Little-endian {@code uint32} of {@code "null"}. */
     private static final int ATOM_NULL = 0x6c6c756e;
 
@@ -243,8 +243,10 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             return getRootBool(false);
         }
         long off = peekScalarStart();
+        // Mirrors C++ value_iterator::parse_bool: not_false = str4ncmp(json, "fals") | (json[4] ^ 'e'),
+        // so all five characters of "false" are validated.
         boolean notTrue = str4Ncmp(off, ATOM_TRUE) != 0;
-        boolean notFalse = str4Ncmp(off + 1, ATOM_ALSE) != 0 || (ubyte(off + 4) ^ 'e') != 0;
+        boolean notFalse = (str4Ncmp(off, ATOM_FALS) | (ubyte(off + 4) ^ 'e')) != 0;
         boolean error = (notTrue && notFalse) || !isStructuralOrWhitespace(off + (notTrue ? 5 : 4));
         if (error) {
             throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
@@ -751,7 +753,10 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         long off = peekScalarStart();
         boolean valueTrue = maxLen >= 4 && str4Ncmp(off, ATOM_TRUE) == 0
                 && (maxLen == 4 || isStructuralOrWhitespace(off + 4));
-        boolean valueFalse = maxLen >= 5 && str4Ncmp(off + 1, ATOM_ALSE) == 0
+        // Mirrors C++ value_iterator::get_root_bool: str4ncmp(json, "false") only looks at the
+        // first four bytes, so "fals" must be validated together with json[4] == 'e'; otherwise
+        // invalid tokens such as "falsx" or "palse" would be accepted as false.
+        boolean valueFalse = maxLen >= 5 && str4Ncmp(off, ATOM_FALS) == 0 && ubyte(off + 4) == 'e'
                 && (maxLen == 5 || isStructuralOrWhitespace(off + 5));
         if (!valueTrue && !valueFalse) {
             throw new SimdjsonError(ErrorCode.INCORRECT_TYPE);
