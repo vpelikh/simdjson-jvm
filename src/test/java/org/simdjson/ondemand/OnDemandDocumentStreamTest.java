@@ -219,6 +219,80 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    // ------------------------------------------------------------------ source() ranges
+
+    @Test
+    void sourceAfterPartialRead() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // source() must not depend on how much of the document was consumed, so that
+            // currentIndex() + source().length() gives the end of the document (C++
+            // document_stream::iterator::source always walks from the root).
+            String json = "{\"id\":0,\"a\":[1,{\"k\":\",]}\"}]},{\"id\":1,\"a\":[2]},12,{\"id\":2,\"s\":\"trunc)";
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            List<String> expected = List.of("{\"id\":0,\"a\":[1,{\"k\":\",]}\"}]}", "{\"id\":1,\"a\":[2]}", "12");
+            OnDemandDocumentStream stream = parser.iterateMany(bytes, bytes.length, StreamFormat.COMMA_DELIMITED);
+            int counter = 0;
+            int endOfLast = 0;
+            for (OnDemandDocument doc : stream) {
+                assertTrue(counter < 3);
+                if (counter < 2) {
+                    assertEquals(counter, doc.atKey("id").getInt64());
+                } else {
+                    assertEquals(12L, doc.getInt64());
+                }
+                assertEquals(expected.get(counter), stream.source());
+                endOfLast = stream.currentIndex() + stream.source().length();
+                counter++;
+            }
+            assertEquals(3, counter);
+            assertEquals(json.indexOf(",{\"id\":2"), endOfLast);
+        }
+    }
+
+    @Test
+    void sourceOnCapacityError() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // source() must not crash when the stream is in an error state: it returns the
+            // rest of the input, as the DOM document_stream does.
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < 100; i++) {
+                sb.append("{\"a\":\"xxxxxxxxxxxxxxxxxxxx\"},");
+            }
+            String json = sb.toString();
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            OnDemandDocumentStream stream = parser.iterateMany(bytes, 1024, StreamFormat.COMMA_DELIMITED);
+            SimdjsonError err = assertThrows(SimdjsonError.class, () -> stream.iterator().hasNext());
+            assertEquals(ErrorCode.CAPACITY, err.error());
+            assertEquals(json, stream.source());
+        }
+    }
+
+    @Test
+    void stringDocumentWithColonInPadding() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            // The padding may contain anything: a ':' right after the last string document
+            // must not be mistaken for the separator of a key (json_iterator::skip_child
+            // checks at_end() before peeking past the closing quote).
+            String[] inputs = {"\"abc\",{\"id\"", "\"abc\" {\"id\"", "\"abc\""};
+            for (String input : inputs) {
+                byte[] raw = input.getBytes(StandardCharsets.UTF_8);
+                byte[] buffer = new byte[raw.length + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING];
+                java.util.Arrays.fill(buffer, (byte) ':');
+                System.arraycopy(raw, 0, buffer, 0, raw.length);
+                org.simdjson.PaddedStringView view = new org.simdjson.PaddedStringView(
+                        java.lang.foreign.MemorySegment.ofArray(buffer), raw.length, buffer.length);
+                StreamFormat format = input.indexOf(',') >= 0
+                        ? StreamFormat.COMMA_DELIMITED : StreamFormat.WHITESPACE_DELIMITED;
+                List<String> got = new ArrayList<>();
+                OnDemandDocumentStream stream = parser.iterateMany(view, 1 << 20, format);
+                for (OnDemandDocument doc : stream) {
+                    got.add(stream.source());
+                }
+                assertEquals(List.of("\"abc\""), got, "input: " + input);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test

@@ -273,7 +273,8 @@ final class JsonIterator {
                 }
                 break;
             case '"':
-                if (byteAt(peek(0)) == ':') {
+                // At the end, peek() would read the sentinel, which points into the padding.
+                if (!atEnd() && byteAt(peek(0)) == ':') {
                     // We are at a key.
                     returnCurrentAndAdvance(); // eat up the ':'
                     break;

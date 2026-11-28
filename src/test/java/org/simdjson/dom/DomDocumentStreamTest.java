@@ -161,6 +161,23 @@ class DomDocumentStreamTest {
     }
 
     @Test
+    void sourceScalarBeforeTruncated() {
+        try (DomParser parser = new DomParser()) {
+            // A scalar followed by a truncated document: source() must stop at the end of
+            // the scalar, so that currentIndex() + source().length() is its end (C++
+            // document_stream::iterator::source, upstream mirror of source_scalar_before_truncated).
+            String json = "{\"id\":1},12,\"a,\\\"b\",{\"id\":2,\"s\":\"trunc)";
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            List<String> got = new ArrayList<>();
+            DomDocumentStream stream = parser.parseMany(bytes, bytes.length, StreamFormat.COMMA_DELIMITED);
+            for (DomElement doc : stream) {
+                got.add(stream.source());
+            }
+            assertEquals(List.of("{\"id\":1}", "12", "\"a,\\\"b\""), got);
+        }
+    }
+
+    @Test
     void commaDelimitedArray() {
         try (DomParser parser = new DomParser()) {
             String json = "[{\"a\":1},{\"a\":2},{\"a\":3}]";

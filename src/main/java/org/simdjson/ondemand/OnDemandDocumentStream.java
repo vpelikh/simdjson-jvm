@@ -160,19 +160,34 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
      * The raw source bytes of the current document, without any trailing whitespace, NUL, RS
      * (0x1E), or (for comma-delimited) a root comma.
      *
+     * <p>It spans the whole current document, whether or not you have already accessed (part of)
+     * the document: {@code currentIndex() + source().length()} is the offset just past the end of
+     * the current document, which is useful when reading a stream in chunks. When the stream is in
+     * an error state there is no document to walk, and the rest of the input is returned instead.
+     *
      * <p>Port of {@code document_stream::iterator::source}. Requires that iteration has begun.
      *
      * @return the current document's source text as a UTF-8 string
      */
     public String source() {
+        // On error (e.g., CAPACITY), there is no document to walk: return the rest of
+        // the input, as the DOM document_stream does.
+        if (error != ErrorCode.SUCCESS) {
+            int from = currentIndex();
+            return new String(buf.asSlice(from, Math.max(0, len - from)).toArray(ValueLayout.JAVA_BYTE),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        }
         JsonIterator iter = doc.iter();
-        int depth = iter.depth();
+        // Always walk from the root of the document, whatever the current position of the
+        // document iterator: the user may have already consumed part of the document, so the
+        // iterator's current depth must not be used here.
+        int depth = 1;
         int curStructIndex = iter.rootPosition();
         MemorySegment structural = impl().structuralIndexes();
         MemorySegment batchBuf = iter.buf();
 
-        // If at root, process the first token to determine if scalar value.
-        if (iter.atRoot()) {
+        // Process the first token to determine if scalar value.
+        {
             switch (batchBuf.get(BYTE, structural.get(INT, (long) curStructIndex * 4) & 0xffffffffL) & 0xff) {
                 case '{':
                 case '[':
@@ -189,6 +204,35 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
                     int nextAbs = batchStart + (structural.get(INT, (long) nextIndex * 4) & 0xffffffff);
                     int svlen = nextAbs - currentIndex();
                     byte[] bytes = buf.asSlice(currentIndex(), Math.max(0, svlen)).toArray(ValueLayout.JAVA_BYTE);
+                    // When the scalar is followed by a truncated document, the structural
+                    // indexes of that document were dropped and next_index is the end of the
+                    // input, so we bound the scalar by scanning the token itself.
+                    if (svlen > 0) {
+                        int tokenLen = 0;
+                        if ((bytes[0] & 0xff) == '"') {
+                            tokenLen = 1;
+                            while (tokenLen < svlen) {
+                                int c = bytes[tokenLen++] & 0xff;
+                                if (c == '\\') {
+                                    tokenLen++;
+                                } else if (c == '"') {
+                                    break;
+                                }
+                            }
+                        } else {
+                            while (tokenLen < svlen) {
+                                int c = bytes[tokenLen] & 0xff;
+                                boolean ws = c == ' ' || (c >= '\t' && c <= '\r'); // std::isspace
+                                if (ws || c == ',' || c == '{' || c == '[' || c == 0 || c == 0x1E) {
+                                    break;
+                                }
+                                tokenLen++;
+                            }
+                        }
+                        if (tokenLen > 0 && tokenLen < svlen) {
+                            svlen = tokenLen;
+                        }
+                    }
                     // Trim trailing whitespace, NUL, and RS; for comma-delimited also a root comma.
                     while (svlen > 1) {
                         int c = bytes[svlen - 1] & 0xff;

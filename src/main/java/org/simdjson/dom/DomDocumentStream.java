@@ -143,7 +143,10 @@ public final class DomDocumentStream implements Iterable<DomElement>, AutoClosea
 
     /**
      * The raw source bytes of the current document, without any trailing whitespace, NUL, RS
-     * (0x1E), or (for comma-delimited) root comma.
+     * (0x1E), or (for comma-delimited) root comma. It spans the whole current document:
+     * {@code currentIndex() + source().length()} is the offset just past the end of the current
+     * document, which is useful when reading a stream in chunks. On a stream in an error state it
+     * returns the rest of the input.
      *
      * <p>Port of {@code document_stream::iterator::source}. Requires that iteration has begun.
      *
@@ -161,6 +164,35 @@ public final class DomDocumentStream implements Iterable<DomElement>, AutoClosea
             int nextDoc = batchStart + (int) impl().structuralIndexes().get(INT, (long) nsiImpl * 4);
             int svlen = nextDoc - currentIndex();
             byte[] bytes = buf.asSlice(docIndex, Math.max(0, svlen)).toArray(ValueLayout.JAVA_BYTE);
+            // When the scalar is followed by a truncated document, the structural
+            // indexes of that document were dropped and next_doc_index is the end of
+            // the input, so we bound the scalar by scanning the token itself.
+            if (svlen > 0) {
+                int tokenLen = 0;
+                if ((bytes[0] & 0xff) == '"') {
+                    tokenLen = 1;
+                    while (tokenLen < svlen) {
+                        int c = bytes[tokenLen++] & 0xff;
+                        if (c == '\\') {
+                            tokenLen++;
+                        } else if (c == '"') {
+                            break;
+                        }
+                    }
+                } else {
+                    while (tokenLen < svlen) {
+                        int c = bytes[tokenLen] & 0xff;
+                        boolean ws = c == ' ' || (c >= '\t' && c <= '\r'); // std::isspace
+                        if (ws || c == ',' || c == '{' || c == '[' || c == 0 || c == 0x1E) {
+                            break;
+                        }
+                        tokenLen++;
+                    }
+                }
+                if (tokenLen > 0 && tokenLen < svlen) {
+                    svlen = tokenLen;
+                }
+            }
             // Trim trailing whitespace, NUL, and RS; for comma-delimited also trim a root comma.
             while (svlen > 1) {
                 int c = bytes[svlen - 1] & 0xff;
