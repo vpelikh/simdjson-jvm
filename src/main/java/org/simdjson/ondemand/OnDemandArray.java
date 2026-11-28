@@ -137,16 +137,20 @@ public final class OnDemandArray implements Iterable<OnDemandValue> {
     /**
      * Look up the value at the given RFC 6901 JSON pointer.
      *
-     * @param jsonPointer the JSON pointer (must start with {@code /} unless empty)
+     * <p>An empty pointer is rejected here: only documents and values resolve it to themselves
+     * (RFC 6901), mirroring {@code array::at_pointer}'s guard against reading past an empty
+     * pointer.
+     *
+     * @param jsonPointer the JSON pointer (must start with {@code /})
      * @return the pointed-to value
      * @throws SimdjsonError with {@link ErrorCode#INDEX_OUT_OF_BOUNDS},
      *         {@link ErrorCode#INVALID_JSON_POINTER}, {@link ErrorCode#INCORRECT_TYPE}, ...
      */
     public OnDemandValue atPointer(String jsonPointer) {
-        if (jsonPointer.isEmpty()) {
-            return new OnDemandValue(iterOrThrow());
-        }
-        if (jsonPointer.charAt(0) != '/') {
+        // An empty pointer has no first character: reading it used to walk straight into the
+        // token stream (the null-deref analogue upstream guards against with
+        // `json_pointer.empty() ||`).
+        if (jsonPointer.isEmpty() || jsonPointer.charAt(0) != '/') {
             throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
         }
         jsonPointer = jsonPointer.substring(1);

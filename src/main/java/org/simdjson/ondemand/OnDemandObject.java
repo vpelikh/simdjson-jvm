@@ -279,16 +279,20 @@ public final class OnDemandObject implements Iterable<OnDemandField> {
      * (like {@link #findField}) and compares the raw (unescaped, byte-for-byte) key. The {@code ~0}
      * and {@code ~1} escape sequences are resolved.
      *
-     * @param jsonPointer the JSON pointer (must start with {@code /} unless empty)
+     * <p>An empty pointer is rejected here: only documents and values resolve it to themselves
+     * (RFC 6901), mirroring {@code object::at_pointer}'s guard against reading past an empty
+     * pointer.
+     *
+     * @param jsonPointer the JSON pointer (must start with {@code /})
      * @return the pointed-to value
      * @throws SimdjsonError with {@link ErrorCode#NO_SUCH_FIELD},
      *         {@link ErrorCode#INVALID_JSON_POINTER}, ...
      */
     public OnDemandValue atPointer(String jsonPointer) {
-        if (jsonPointer.isEmpty()) {
-            return new OnDemandValue(iterOrThrow());
-        }
-        if (jsonPointer.charAt(0) != '/') {
+        // An empty pointer has no first character: reading it used to walk straight into the
+        // token stream (the null-deref analogue upstream guards against with
+        // `json_pointer.empty() ||`).
+        if (jsonPointer.isEmpty() || jsonPointer.charAt(0) != '/') {
             throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
         }
         jsonPointer = jsonPointer.substring(1);

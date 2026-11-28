@@ -462,6 +462,30 @@ class OnDemandParserTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code empty_pointer_on_containers} (ondemand_json_pointer_tests.cpp):
+     * an empty JSON pointer must be rejected by containers instead of reading past it (it used
+     * to re-anchor to the container itself), while values resolve it to the value they point at,
+     * as documents already do (RFC 6901).
+     */
+    @Test
+    void emptyPointerOnContainers() {
+        String json = "{\"a\":[1,2],\"b\":{\"c\":3}}";
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class,
+                            () -> parser.iterate(json).getObject().atPointer("")).error());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class,
+                            () -> parser.iterate(json).atKey("a").getArray().atPointer("")).error());
+            // On a value, the empty pointer refers to the value itself (RFC 6901).
+            assertEquals("{\"c\":3}",
+                    parser.iterate(json).atKey("b").atPointer("").rawJson());
+            assertEquals("[1,2]",
+                    parser.iterate(json).atKey("a").atPointer("").rawJson());
+        }
+    }
+
     @Test
     void atPathNavigates() {
         try (OnDemandParser parser = new OnDemandParser()) {
