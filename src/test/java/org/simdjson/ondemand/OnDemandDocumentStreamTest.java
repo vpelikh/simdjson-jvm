@@ -347,4 +347,62 @@ class OnDemandDocumentStreamTest {
             assertEquals(odVals, domVals);
         }
     }
+
+    /**
+     * Mirror of the C++ {@code truncated_bytes_filtered_formats}
+     * (ondemand_document_stream_tests.cpp): {@code truncatedBytes()} must also be right for
+     * the formats whose stage-1 filter compacts the structural index in place (JSON sequence
+     * and comma-delimited). Before the fix the compacted slot past the end held a stale
+     * pre-compaction index, so these values were meaningless. Checked on both backends, as
+     * upstream does in one table.
+     */
+    @Test
+    void truncatedBytesFilteredFormats() {
+        // {format, json, batch size, expected documents, expected truncated bytes}
+        Object[][] cases = {
+            {StreamFormat.JSON_SEQUENCE, "\u001e{\"a\":1}\n\u001e[2]\n", 1_000_000L, 2, 0L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e{\"a\":1}\n\u001e[2]", 1_000_000L, 2, 0L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e{\"a\":1}\n", 1_000_000L, 1, 0L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e{\"a\":1}", 1_000_000L, 1, 0L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e{\"a\":1}\n\u001e" + "4\n", 1_000_000L, 2, 0L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e" + "3\n\u001e" + "4\n", 1_000_000L, 2, 0L},
+            {StreamFormat.JSON_SEQUENCE,
+                "\u001e{\"a\":1}\n\u001e{\"b\":2}\n\u001e{\"c\":3}\n\u001e[1,2,3,4]\n", 32L, 4, 0L},
+            {StreamFormat.COMMA_DELIMITED, "{\"a\":1},{\"b\":2}", 1_000_000L, 2, 0L},
+            {StreamFormat.COMMA_DELIMITED, "1,2,3", 1_000_000L, 3, 0L},
+            {StreamFormat.COMMA_DELIMITED, "{\"a\":1}", 1_000_000L, 1, 0L},
+            {StreamFormat.COMMA_DELIMITED, "{\"a\":1},{\"b\":2},{\"c\":3},[1,2,3,4],5,6", 32L, 6, 0L},
+            {StreamFormat.COMMA_DELIMITED, "{\"a\":1},{\"b\":", 1_000_000L, 1, 5L},
+            {StreamFormat.COMMA_DELIMITED, "1,2,\"abc", 1_000_000L, 2, 4L},
+            {StreamFormat.JSON_SEQUENCE, "\u001e" + "1\n\u001e" + "2\n\u001e \"abc", 1_000_000L, 2, 4L},
+            {StreamFormat.COMMA_DELIMITED_ARRAY, "[{\"a\":1},{\"b\":2},3]", 1_000_000L, 3, 0L},
+        };
+        for (Object[] c : cases) {
+            StreamFormat format = (StreamFormat) c[0];
+            byte[] json = ((String) c[1]).getBytes(StandardCharsets.UTF_8);
+            long batchSize = (Long) c[2];
+            int docs = (Integer) c[3];
+            long truncated = (Long) c[4];
+            try (OnDemandParser parser = new OnDemandParser()) {
+                OnDemandDocumentStream stream = parser.iterateMany(json, batchSize, format);
+                int counter = 0;
+                for (OnDemandDocument ignored : stream) {
+                    assertEquals(ErrorCode.SUCCESS, stream.error(), "OD error for " + c[1]);
+                    counter++;
+                }
+                assertEquals(docs, counter, "OD documents for " + c[1]);
+                assertEquals(truncated, stream.truncatedBytes(), "OD truncatedBytes for " + c[1]);
+            }
+            try (org.simdjson.dom.DomParser parser = new org.simdjson.dom.DomParser()) {
+                org.simdjson.dom.DomDocumentStream stream = parser.parseMany(json, batchSize, format);
+                int counter = 0;
+                for (org.simdjson.dom.DomElement ignored : stream) {
+                    assertEquals(ErrorCode.SUCCESS, stream.error(), "DOM error for " + c[1]);
+                    counter++;
+                }
+                assertEquals(docs, counter, "DOM documents for " + c[1]);
+                assertEquals(truncated, stream.truncatedBytes(), "DOM truncatedBytes for " + c[1]);
+            }
+        }
+    }
 }

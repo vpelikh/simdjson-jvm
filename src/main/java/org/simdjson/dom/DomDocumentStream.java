@@ -327,6 +327,10 @@ public final class DomDocumentStream implements Iterable<DomElement>, AutoClosea
         if (error != ErrorCode.SUCCESS) {
             return;
         }
+        // Mirror document_stream::start(): adopt the parser's number_as_string() setting here,
+        // because parseMany() must honour it even on a parser that never ran parse() (the
+        // implementation flag is otherwise only set by the parse path and stays stale/false).
+        impl().setNumberAsString(parser.numberAsString());
         // Ensure the parser's document has enough capacity.
         if (parser.document().capacity() < batchSize) {
             ErrorCode err = parser.document().allocate(batchSize);

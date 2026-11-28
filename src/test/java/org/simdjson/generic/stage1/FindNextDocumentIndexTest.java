@@ -68,7 +68,9 @@ class FindNextDocumentIndexTest {
     @Test
     void commaDelimitedPartialBoundaryWrittenAtFinalCount() {
         byte[] buf = "[1,2],[3".getBytes(StandardCharsets.UTF_8);
-        MemorySegment idx = intSegment(new int[]{0, 2, 4, 5, 6, 7});
+        // Slot n holds the EOF sentinel (len) that stage 1 plants past the last index; the filter
+        // reads it there and restores it past the compacted end.
+        MemorySegment idx = intSegment(new int[]{0, 2, 4, 5, 6, 7, buf.length});
         int n = 6;
         int len = buf.length;
 
@@ -96,7 +98,8 @@ class FindNextDocumentIndexTest {
         byte[] buf = new byte[]{0x1E, '1', ' ', 0x1E, '2', ' ', 0x1E, '3', ' ', 0x1E};
         int len = buf.length;
         // RS positions as a JSON-sequence scanner would emit them (scalar starts follow).
-        MemorySegment idx = intSegment(new int[]{0, 3, 6, 9});
+        // Slot n holds the EOF sentinel (len) planted by stage 1 past the last index.
+        MemorySegment idx = intSegment(new int[]{0, 3, 6, 9, len});
         int n = 4;
 
         int result = FindNextDocumentIndex.findNextDocumentIndexJsonSequence(
@@ -119,7 +122,8 @@ class FindNextDocumentIndexTest {
     void jsonSequenceOnlyRsWritesResumeOffsetToSlotZero() {
         byte[] buf = new byte[]{0x1E, 0x1E};
         int len = buf.length;
-        MemorySegment idx = intSegment(new int[]{0, 1});
+        // Slot n holds the EOF sentinel (len) planted by stage 1 past the last index.
+        MemorySegment idx = intSegment(new int[]{0, 1, len});
         int n = 2;
 
         int result = FindNextDocumentIndex.findNextDocumentIndexJsonSequence(

@@ -216,4 +216,41 @@ class DomDocumentStreamTest {
             }
         }
     }
+
+    /**
+     * Mirror of the C++ {@code parse_many_number_as_string} (document_stream_tests.cpp):
+     * {@code parseMany()} must honor {@link DomParser#numberAsString(boolean)} even on a
+     * parser that never ran {@code parse()}. Without the fix the big integers fail to store
+     * as strings and the array/root-scalar documents error out instead of yielding 3.
+     */
+    @Test
+    void parseManyHonoursNumberAsString() {
+        String input = "[123456789012345678901234]\n{\"b\": 1}\n123456789012345678901234\n";
+        try (DomParser parser = new DomParser()) {
+            parser.numberAsString(true);
+            int count = 0;
+            for (DomElement doc : parser.parseMany(input.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                doc.type();
+                count++;
+            }
+            assertEquals(3, count);
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code root_numbers_in_stream} (document_stream_tests.cpp): documents
+     * that are bare numbers, including one at the very end of the input, round-trip through
+     * the DOM serializer exactly as C++ prints them.
+     */
+    @Test
+    void rootNumbersInStream() {
+        String input = "1\n2.5\n-3e2 [4]\n\t17";
+        StringBuilder got = new StringBuilder();
+        try (DomParser parser = new DomParser()) {
+            for (DomElement doc : parser.parseMany(input.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                got.append(doc.toJsonString()).append('|');
+            }
+        }
+        assertEquals("1|2.5|-300.0|[4]|17|", got.toString());
+    }
 }

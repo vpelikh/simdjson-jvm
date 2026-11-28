@@ -84,6 +84,8 @@ public final class FindNextDocumentIndex {
             return 0;
         }
 
+        // The EOF sentinel: len, or where a discarded unclosed string starts.
+        final int sentinel = structuralIndexes.get(INDEX, (long) nStructuralIndexes * 4);
         int writeIdx = 0;
         int lastRsPos = 0;
         int rsCount = 0;
@@ -136,6 +138,11 @@ public final class FindNextDocumentIndex {
                 writeIdx++;
             }
         }
+
+        // Compaction left a stale index in the slot past the end: restore the EOF sentinel
+        // that stage 1 had planted there, which {@code document_stream::truncated_bytes()}
+        // reads after a final batch.
+        structuralIndexes.set(INDEX, (long) writeIdx * 4, sentinel);
 
         if (writeIdx == 0) {
             // Only RS markers here: the last one opens a record continuing past the window, so
@@ -213,6 +220,8 @@ public final class FindNextDocumentIndex {
         }
 
         int depth = 0;
+        // The EOF sentinel: len, or where a discarded unclosed string starts.
+        final int sentinel = structuralIndexes.get(INDEX, (long) nStructuralIndexes * 4);
         int writeIdx = 0;
         int lastRootCommaPos = 0;
         int rootCommaCount = 0;
@@ -250,6 +259,11 @@ public final class FindNextDocumentIndex {
                     break;
             }
         }
+
+        // Compaction left a stale index in the slot past the end: restore the EOF sentinel
+        // that stage 1 had planted there, which {@code document_stream::truncated_bytes()}
+        // reads after a final batch.
+        structuralIndexes.set(INDEX, (long) writeIdx * 4, sentinel);
 
         if (writeIdx == 0) {
             structuralIndexes.set(INDEX, 0L, (int) len);
