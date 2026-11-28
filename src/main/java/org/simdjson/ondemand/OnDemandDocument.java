@@ -572,7 +572,13 @@ public final class OnDemandDocument {
         boolean scalar = isScalar();
         JsonIterator j = iterOrThrow();
         if (scalar) {
-            j.returnCurrentAndAdvance();
+            // Step over the scalar and leave depth 0, as skipChild() does: otherwise a
+            // document_stream takes the next document as the rest of this one. At depth 0 the
+            // scalar has already been consumed (e.g., by getInt64()), so do not advance again.
+            if (j.depth() > 0) {
+                j.returnCurrentAndAdvance();
+                j.ascendTo(0);
+            }
             return ErrorCode.SUCCESS;
         }
         ErrorCode e = j.skipChild(0);

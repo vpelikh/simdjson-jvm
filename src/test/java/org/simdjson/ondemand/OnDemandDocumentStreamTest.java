@@ -326,6 +326,37 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code raw_json_of_scalar_documents}
+     * (ondemand_document_stream_tests.cpp): document::consume() steps over a scalar root but
+     * must leave depth at 0 (as skip_child() does), or document_stream::next_document takes the
+     * next document as the rest of this one — and must not advance again when the scalar was
+     * already consumed by a getter such as {@code getInt64()}.
+     */
+    @Test
+    void rawJsonOfScalarDocuments() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            byte[] json = "1 \"a\" true [2] null {\"b\":3} 4".getBytes(StandardCharsets.UTF_8);
+            List<String> expected = List.of("1", "\"a\"", "true", "[2]", "null", "{\"b\":3}", "4");
+            List<String> got = new ArrayList<>();
+            for (OnDemandDocument doc : parser.iterateMany(json)) {
+                got.add(doc.toJsonString()); // calls raw_json()
+            }
+            assertEquals(expected, got);
+            // Same after the scalar has already been read.
+            long total = 0;
+            int count = 0;
+            for (OnDemandDocument doc : parser.iterateMany("5 6 7".getBytes(StandardCharsets.UTF_8))) {
+                long v = doc.getInt64();
+                assertEquals(String.valueOf(v), doc.toJsonString());
+                total += v;
+                count++;
+            }
+            assertEquals(3, count);
+            assertEquals(18L, total);
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test
