@@ -61,6 +61,27 @@ class OnDemandParserTest {
     }
 
     @Test
+    void skipChildIncompleteContainer() {
+        // Mirrors upstream ondemand_error_tests.skip_child_incomplete_container: walking a whole
+        // unclosed container via json_iterator::skip_child must report INCOMPLETE_ARRAY_OR_OBJECT,
+        // not TAPE_ERROR, including when the walk reads to the end of the tape/batch. Closed
+        // containers still succeed.
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String[] incomplete = {"[", "{", "[[0]", "{\"a\":{}"};
+            for (String json : incomplete) {
+                OnDemandDocument doc = parser.iterate(json);
+                assertEquals(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT,
+                        assertThrows(SimdjsonError.class, doc::rawJson).error(), json);
+            }
+            String[] closed = {"[]", "{}", "[[0]]", "{\"a\":{}}"};
+            for (String json : closed) {
+                OnDemandDocument doc = parser.iterate(json);
+                assertEquals(json, doc.rawJson(), json);
+            }
+        }
+    }
+
+    @Test
     void invalidJsonReportsError() {
         try (OnDemandParser parser = new OnDemandParser()) {
             // On-demand is lazy: iterate() runs only stage 1, so clearly-invalid JSON that

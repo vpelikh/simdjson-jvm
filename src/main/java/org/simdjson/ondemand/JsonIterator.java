@@ -307,7 +307,7 @@ final class JsonIterator {
                     break;
             }
         }
-        return reportError(ErrorCode.TAPE_ERROR, "not enough close braces");
+        return reportError(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT, "not enough close braces");
     }
 
     /** Report an unrecoverable error, preventing further iteration. */
