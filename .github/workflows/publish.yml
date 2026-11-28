@@ -237,22 +237,16 @@ jobs:
             | sort -V | grep -vx "v$VERSION" | tail -n1 || true)"
           range="HEAD"
           [ -n "$prev" ] && range="${prev}..HEAD"
-          {
-            echo "## What's Changed"
-            echo
-            # Conventional commit subjects make naturally informative changelog lines.
+          notes="$(
+            printf "## What's Changed\n\n"
             git log "$range" --no-merges --pretty=format:'- %s (%h)' | head -n 40
-            echo
-            echo
-            echo "**Maven Central:** \`io.github.vpelikh:simdjson-jvm:$VERSION\`"
-            echo
-            echo "https://repo1.maven.org/maven2/io/github/vpelikh/simdjson-jvm/$VERSION/"
+            printf '\n\n**Maven Central:** `io.github.vpelikh:simdjson-jvm:%s`\n\n' "$VERSION"
+            printf 'https://repo1.maven.org/maven2/io/github/vpelikh/simdjson-jvm/%s/\n' "$VERSION"
             if [ -n "$prev" ]; then
-              echo
-              echo "**Full diff:** https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...v$VERSION"
+              printf '\n**Full diff:** https://github.com/%s/compare/%s...v%s\n' "${GITHUB_REPOSITORY}" "$prev" "$VERSION"
             fi
-          } > RELEASE_NOTES.md
-          cat RELEASE_NOTES.md
-          # Idempotent across re-dispatches of the same release.
-          gh release create "v$VERSION" --title "v$VERSION" --notes-file RELEASE_NOTES.md \
+          )"
+          printf '%s\n' "$notes" >> "$GITHUB_STEP_SUMMARY"
+          # Idempotent across re-dispatches; built in-memory, no workspace files.
+          gh release create "v$VERSION" --title "v$VERSION" --notes "$notes" \
             || echo "::notice::GitHub release v$VERSION already exists — skipped."
