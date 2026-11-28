@@ -107,9 +107,16 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
      *
      * <p>Only call this after iterating through all documents.
      *
-     * @return the number of unparsed bytes at the end of the stream
+     * @return the number of unparsed bytes at the end of the stream, or zero when the
+     *         input held no document bytes (empty input, {@code []} in
+     *         comma-delimited-array form, BOM-only input)
      */
     public long truncatedBytes() {
+        // Stage 1 returns EMPTY on zero-length input before writing the index
+        // sentinels read below, so they would still hold a previous stream's values.
+        if (len == 0) {
+            return 0;
+        }
         if (error == ErrorCode.CAPACITY) {
             return (long) len - batchStart;
         }
