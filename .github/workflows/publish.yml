@@ -1,0 +1,227 @@
+name: Publish
+
+# Maven Central publishing for io.github.vpelikh:simdjson-jvm.
+#
+# * Snapshots — every push to main publishes <gradle.properties version> to
+#   https://central.sonatype.com/repository/maven-snapshots/ (versions look like
+#   0.0.1-SNAPSHOT and are overwritten by each push).
+# * Releases — manual run ("Run workflow"): picks the next version automatically
+#   (patch bump of the highest v* tag; for the very first release the value in
+#   gradle.properties with -SNAPSHOT stripped), or takes the exact version from the
+#   `version` input. It publishes through the Central Publisher API, waits until
+#   Maven Central reports the deployment as PUBLISHED, then tags v<version> and
+#   bumps gradle.properties to the next -SNAPSHOT development version.
+#
+# Required repository (or organisation) secrets:
+#   CENTRAL_USERNAME   central.sonatype.com user token username
+#   CENTRAL_PASSWORD   central.sonatype.com user token password
+#                      (both generated under https://central.sonatype.com/profile)
+#   SIGNING_KEY        ASCII-armored OpenPGP private key, exported with
+#                      `gpg --armor --export-secret-keys <KEYID>` (releases only)
+#   SIGNING_KEY_PASSWORD
+#
+# The namespace io.github.vpelikh must be registered/verified on the Central Portal.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      kind:
+        type: choice
+        description: What to publish
+        options: [release, snapshot]
+        default: release
+      version:
+        type: string
+        description: >-
+          Exact version to publish (e.g. 1.2.0). Leave empty to increment
+          automatically (release: patch bump of the latest v* tag;
+          snapshot: the version from gradle.properties).
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# Queue instead of cancelling: never abort an upload that reached Central mid-flight.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    name: Publish snapshot
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.kind == 'snapshot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Check Central credentials
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          if [ -z "$CENTRAL_USERNAME" ] || [ -z "$CENTRAL_PASSWORD" ]; then
+            echo "::error::Missing secrets CENTRAL_USERNAME / CENTRAL_PASSWORD." \
+                 "Generate a user token at https://central.sonatype.com/profile and add" \
+                 "them under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Resolve snapshot version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          base="$(sed -nE 's/^version=(.*)$/\1/p' gradle.properties | head -n1)"
+          version="${INPUT_VERSION:-$base}"
+          # Always deploy as a timestamped -SNAPSHOT: never let a mistake here
+          # collide with an immutable release version on Central.
+          version="${version%-SNAPSHOT}-SNAPSHOT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Publishing \`$version\` to the Central snapshots repository." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish snapshot to Maven Central
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_PASSWORD }}
+        run: ./gradlew --no-daemon publishAllPublicationsToMavenCentralRepository -Pversion="$VERSION"
+
+  release:
+    name: Publish release
+    if: github.event_name == 'workflow_dispatch' && inputs.kind == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags are needed to compute the next version
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Check Central & signing secrets
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$CENTRAL_USERNAME" ] && missing="$missing CENTRAL_USERNAME"
+          [ -z "$CENTRAL_PASSWORD" ] && missing="$missing CENTRAL_PASSWORD"
+          [ -z "$SIGNING_KEY" ] && missing="$missing SIGNING_KEY"
+          [ -z "$SIGNING_KEY_PASSWORD" ] && missing="$missing SIGNING_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets:$missing (user token from central.sonatype.com," \
+                 "ASCII-armored signing key and its passphrase)."
+            exit 1
+          fi
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          strip_pre() { sed -E 's/[-+].*$//' <<<"$1"; }
+          bump_patch() { strip_pre "$1" | awk -F. -v OFS=. '{print $1, $2, $3 + 1}'; }
+
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+            source="explicit input"
+          else
+            last_tag="$(git tag -l 'v[0-9]*' --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+            if [ -n "$last_tag" ]; then
+              version="$(bump_patch "${last_tag#v}")"   # default: patch bump of the last release
+              source="patch bump of $last_tag"
+            else
+              # First ever release: develop-the-version minus -SNAPSHOT (gradle.properties).
+              version="$(sed -nE 's/^version=(.*)-SNAPSHOT$/\1/p' gradle.properties | head -n1)"
+              source="first release from gradle.properties"
+            fi
+          fi
+
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version '$version' ($source). Expected e.g. 1.2.3 or 1.2.3-rc1."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::Tag v$version already exists — that release is already out."
+            exit 1
+          fi
+
+          # Next development version: after a pre-release keep the same x.y.z (the final
+          # release comes next), after a regular release bump the patch.
+          if printf '%s' "$version" | grep -q '-'; then
+            next_version="$(strip_pre "$version")"
+          else
+            next_version="$(bump_patch "$version")"
+          fi
+
+          {
+            echo "version=$version"
+            echo "next_version=$next_version-SNAPSHOT"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing **$version** ($source); gradle.properties will move to \`$next_version-SNAPSHOT\`." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish release to Maven Central
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        # Uploads the bundle through the Central Publisher API, triggers the release
+        # and blocks until Central reports the deployment PUBLISHED (see the
+        # publishToMavenCentral(..., DeploymentValidation.PUBLISHED) wiring in
+        # build.gradle.kts). A validation failure fails this step and nothing is tagged.
+        run: ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION"
+
+      - name: Tag release and bump development version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NEXT_VERSION: ${{ steps.version.outputs.next_version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Tag the exact commit that produced the artifacts we just published.
+          git tag -a "v$VERSION" -m "simdjson-jvm $VERSION" "$GITHUB_SHA"
+          git push origin "v$VERSION"
+
+          # Advance the development version for the next snapshot cycle.
+          sed -i -E "s/^version=.*/version=$NEXT_VERSION/" gradle.properties
+          git add gradle.properties
+          git commit -m "chore(version): prepare next development version $NEXT_VERSION [skip ci]"
+          git push origin "HEAD:$BRANCH"
+
+          echo "Published \`io.github.vpelikh:simdjson-jvm:$VERSION\` :tada:" >> "$GITHUB_STEP_SUMMARY"
+          echo "* search: https://search.maven.org/artifact/io.github.vpelikh/simdjson-jvm/$VERSION/jar" >> "$GITHUB_STEP_SUMMARY"
+          echo "* gradle.properties is now \`version=$NEXT_VERSION\`" >> "$GITHUB_STEP_SUMMARY"

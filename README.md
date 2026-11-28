@@ -440,3 +440,41 @@ try {
     String msg = code.errorMessage();
 }
 ```
+
+## Build & publish
+
+`./gradlew build` compiles and tests everything on JDK 25; `./gradlew jmh`,
+`./gradlew jazzerFuzz`, ... cover the benchmarking extras (see the workflow docs in
+`.github/`).
+
+The library is published to Maven Central as `io.github.vpelikh:simdjson-jvm` by
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml):
+
+* **Snapshots** — every push to `main` publishes the `-SNAPSHOT` version from
+  [`gradle.properties`](gradle.properties) to the Central snapshot repository. Consume them with:
+
+  ```kotlin
+  repositories { maven("https://central.sonatype.com/repository/maven-snapshots/") }
+  dependencies { implementation("io.github.vpelikh:simdjson-jvm:0.0.1-SNAPSHOT") }
+  ```
+
+* **Releases** — run the *Publish* workflow manually ("Run workflow"):
+  * leave **version** empty to auto-increment (patch bump of the newest `v*` tag; the very first
+    release strips `-SNAPSHOT` from `gradle.properties`);
+  * or type an exact version (`1.2.0`, or e.g. `1.0.0-rc1` for pre-releases).
+
+  A release uploads signed sources/javadoc jars through the Central Publisher API, waits until
+  Maven Central reports the deployment **PUBLISHED**, tags the commit as `v<version>`, and bumps
+  `gradle.properties` to the next patch `-SNAPSHOT` (commit marked `[skip ci]`). If Central
+  validation rejects the bundle, the job fails before anything is tagged.
+
+Setup requirements (one-time, repo **Settings → Secrets and variables → Actions**):
+
+| Secret | Purpose |
+| --- | --- |
+| `CENTRAL_USERNAME` / `CENTRAL_PASSWORD` | user token from <https://central.sonatype.com/profile> (namespace `io.github.vpelikh` must be registered) |
+| `SIGNING_KEY` | ASCII-armored OpenPGP private key (`gpg --armor --export-secret-keys <KEYID>`) |
+| `SIGNING_KEY_PASSWORD` | passphrase of that key |
+
+Local dry run (no credentials needed for the snapshot path):
+`./gradlew publishAllPublicationsToMavenCentralRepository -Pversion=0.0.0-test-SNAPSHOT`

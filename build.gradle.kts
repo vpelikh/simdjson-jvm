@@ -9,6 +9,7 @@ interface InjectedExecOps {
 plugins {
     id("java-library")
     id("me.champeau.jmh") version "0.7.3"
+    id("com.vanniktech.maven.publish") version "0.37.0"
 }
 
 java {
@@ -58,6 +59,82 @@ tasks.test {
         jvmArgs("-Dsimdjson.stage2.walk=$it")
     }
     useJUnitPlatform()
+}
+
+// ---------------------------------------------------------------------------
+// Maven Central publishing (io.github.vpelikh:simdjson-jvm)
+// ---------------------------------------------------------------------------
+// Version model: gradle.properties holds the next development version as a -SNAPSHOT.
+// * Every push to main publishes that -SNAPSHOT to the Central snapshots repository
+//   (task publishAllPublicationsToMavenCentralRepository, see publish.yml).
+// * The release workflow publishes an explicit version (-Pversion=x.y.z), tags it and
+//   bumps gradle.properties to the next patch -SNAPSHOT.
+group = "io.github.vpelikh"
+
+// The published javadoc jar must not depend on doclint strictness (a stray @param typo
+// would otherwise fail the release); warnings are kept in the build log.
+tasks.withType<Javadoc>().configureEach {
+    options {
+        this as StandardJavadocDocletOptions
+        addBooleanOption("Xdoclint:none", true)
+        encoding = "UTF-8"
+        charSet("UTF-8")
+        docEncoding = "UTF-8"
+    }
+}
+
+configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {
+    // Central Portal integration. One task family serves both publishing modes:
+    //   publishAllPublicationsToMavenCentralRepository         (plain upload; for
+    //       -SNAPSHOT versions the plugin HTTP-deploys to
+    //       https://central.sonatype.com/repository/maven-snapshots/)
+    //   publishAndReleaseToMavenCentral                        (release upload that
+    //       automatically triggers validation + publishing on the portal)
+    // automaticRelease = true and validateDeployment = PUBLISHED make the release run
+    // fully unattended: the build polls the deployment until the artifacts are actually
+    // on repo1.maven.org and fails if Central's validation rejects them.
+    // Credentials: mavenCentralUsername / mavenCentralPassword and
+    // signingInMemoryKey / signingInMemoryKeyPassword Gradle properties — fed as
+    // ORG_GRADLE_PROJECT_* environment variables by .github/workflows/publish.yml from
+    // the CENTRAL_USERNAME / CENTRAL_PASSWORD / SIGNING_KEY(_PASSWORD) repo secrets.
+    // SNAPSHOT versions are never signed.
+    publishToMavenCentral(
+        true, // automaticRelease
+        com.vanniktech.maven.publish.DeploymentValidation.PUBLISHED,
+    )
+    signAllPublications()
+    pom {
+        name.set("simdjson-jvm")
+        description.set(
+            "High-performance JSON parsing on the JVM: a Java port of the simdjson C++ " +
+                "library built on jdk.incubator.vector and VarHandles."
+        )
+        url.set("https://github.com/vpelikh/simdjson-jvm")
+        inceptionYear.set("2026")
+        licenses {
+            license {
+                name.set("The Apache License, Version 2.0")
+                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                distribution.set("repo")
+            }
+        }
+        developers {
+            developer {
+                id.set("vpelikh")
+                name.set("vpelikh")
+                url.set("https://github.com/vpelikh")
+            }
+        }
+        scm {
+            connection.set("scm:git:git://github.com/vpelikh/simdjson-jvm.git")
+            developerConnection.set("scm:git:ssh://github.com/vpelikh/simdjson-jvm.git")
+            url.set("https://github.com/vpelikh/simdjson-jvm")
+        }
+        issueManagement {
+            system.set("GitHub Issues")
+            url.set("https://github.com/vpelikh/simdjson-jvm/issues")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
