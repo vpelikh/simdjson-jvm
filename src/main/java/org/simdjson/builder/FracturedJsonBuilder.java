@@ -392,7 +392,7 @@ public final class FracturedJsonBuilder {
             boolean isLastCol = (colIdx == numColumns - 1);
 
             if (found[colIdx]) {
-                if (!column.key().isEmpty()) {
+                if (column.hasKey()) {
                     format.key(column.key());
                     if (options.isColonPadding()) {
                         format.printSpace();
@@ -438,7 +438,7 @@ public final class FracturedJsonBuilder {
                 }
             } else {
                 long slotWidth = column.width();
-                if (!column.key().isEmpty()) {
+                if (column.hasKey()) {
                     slotWidth += column.keyWidth() + (options.isColonPadding() ? 2 : 1);
                 }
                 for (long i = 0; i < slotWidth; i++) {

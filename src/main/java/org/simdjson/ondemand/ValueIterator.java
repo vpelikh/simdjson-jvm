@@ -346,11 +346,18 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
 
     /** Start a root object (checks the document ends with {@code }}). */
     boolean startRootObject() {
-        ErrorCode e = checkRootObject();
+        // Ordered like C++ value_iterator::start_root_object(): the opening-brace gate runs
+        // first, so a document whose root is an array reports INCORRECT_TYPE ("Not an object")
+        // instead of tripping the '}' end-of-document sentinel inside checkRootObject().
+        ErrorCode e = startContainer('{');
         if (e != ErrorCode.SUCCESS) {
             throw new SimdjsonError(e);
         }
-        return startObject();
+        e = checkRootObject();
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startedObject();
     }
 
     ErrorCode checkRootObject() {
@@ -394,11 +401,17 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
 
     /** Start a root array (checks the document ends with {@code ]}). */
     boolean startRootArray() {
-        ErrorCode e = checkRootArray();
+        // Same ordering as C++ value_iterator::start_root_array(): gate on '[' before the ']'
+        // end-of-document check, so an object-rooted document reports INCORRECT_TYPE.
+        ErrorCode e = startContainer('[');
         if (e != ErrorCode.SUCCESS) {
             throw new SimdjsonError(e);
         }
-        return startArray();
+        e = checkRootArray();
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
+        return startedArray();
     }
 
     ErrorCode checkRootArray() {

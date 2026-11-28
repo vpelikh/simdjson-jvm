@@ -12,13 +12,14 @@ import java.util.List;
 public final class TableColumn {
 
     private String key = "";
+    private boolean hasKey;
     private long keyWidth;
     private TableColumnType type = TableColumnType.UNKNOWN;
     private long width;
     private long plainWidth;
     private final List<TableColumn> children = new ArrayList<>();
 
-    /** Column name for object rows; empty for array rows. */
+    /** Column name for object rows (may be the empty string). */
     public String key() {
         return key;
     }
@@ -26,6 +27,16 @@ public final class TableColumn {
     /** Set the column name (see {@link #key()}). */
     public void setKey(String key) {
         this.key = key;
+    }
+
+    /** True for object rows (the column has a key), false for array rows. */
+    public boolean hasKey() {
+        return hasKey;
+    }
+
+    /** Set whether this column comes from object rows (see {@link #hasKey()}). */
+    public void setHasKey(boolean hasKey) {
+        this.hasKey = hasKey;
     }
 
     /** Rendered length of {@link #key()}. */
@@ -95,6 +106,7 @@ public final class TableColumn {
     public String toString() {
         return "TableColumn{" +
                 "key='" + key + '\'' +
+                ", hasKey=" + hasKey +
                 ", keyWidth=" + keyWidth +
                 ", type=" + type +
                 ", width=" + width +

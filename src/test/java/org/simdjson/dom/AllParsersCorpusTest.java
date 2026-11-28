@@ -79,11 +79,19 @@ class AllParsersCorpusTest {
             try (OnDemandParser parser = new OnDemandParser()) {
                 OnDemandDocument doc = parser.iterate(PaddedInput.of(raw).asView());
                 // Every corpus file is a container (array/object); a scalar root would make the
-                // field-count probe below meaningless, so pin the type.
+                // member-count probe below meaningless, so pin the type first.
                 JsonType type = doc.type();
                 assertTrue(type == JsonType.ARRAY || type == JsonType.OBJECT,
                         "expected a container root for " + name + " but got " + type);
-                doc.countFields();
+                // Member counting is type-gated exactly as in C++ (document::count_fields() starts
+                // an object, array::count_elements() an array), so probe with the operation that
+                // matches the root instead of forcing every file through the object path.
+                long members = type == JsonType.OBJECT
+                        ? doc.countFields()
+                        : doc.getArray().countElements();
+                assertTrue(members > 0, "expected at least one root member in " + name);
+            } catch (RuntimeException e) {
+                throw new AssertionError(name + ": " + e, e);
             }
         }
     }

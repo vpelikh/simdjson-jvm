@@ -7,9 +7,6 @@ import org.simdjson.dom.ElementType;
 import org.simdjson.dom.FracturedJsonOptions;
 import org.simdjson.dom.KeyValuePair;
 
-import java.math.BigDecimal;
-import java.math.MathContext;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -273,14 +270,25 @@ public final class JsonStructureAnalyzer {
 
     long estimateStringLength(String s) {
         // C++ walks raw UTF-8 bytes: a multi-byte character counts its encoded byte
-        // length, and only '"', '\\' and control bytes take the 2-byte escape path.
+        // length. Escapes must match JsonFormatUtils.appendEscape: '"' and '\\' and
+        // the short control escapes take two characters, other control characters
+        // render as six-character numeric unicode escapes.
         long len = 2; // quotes
         int i = 0;
         int n = s.length();
         while (i < n) {
             char c = s.charAt(i);
             if (c < 0x80) {
-                len += (c == '"' || c == '\\' || c < 32) ? 2 : 1;
+                if (c == '"' || c == '\\') {
+                    len += 2; // \" and \\ are two-character escapes
+                } else if (c < 0x20) {
+                    len += switch (c) {
+                        case '\b', '\f', '\n', '\r', '\t' -> 2; // \b \f \n \r \t
+                        default -> 6; // six-character numeric escape for other control chars
+                    };
+                } else {
+                    len += 1;
+                }
                 i++;
             } else if (Character.isHighSurrogate(c) && i + 1 < n
                     && Character.isLowSurrogate(s.charAt(i + 1))) {
@@ -298,14 +306,20 @@ public final class JsonStructureAnalyzer {
     }
 
     /**
-     * Estimate the rendered length of a double, matching C++ {@code snprintf("%.17g")}.
+     * Estimate the rendered length of a double. Must match
+     * {@link org.simdjson.builder.FracturedJsonBuilder}'s scalar writer, which
+     * serializes finite values with {@link ToChars#toChars(double)} (shortest
+     * round-trip); a {@code %.17g}-style estimate over-counted (0.1 becomes
+     * "0.10000000000000001", 19 chars, vs the emitted "0.1"), which misaligned
+     * double columns in table formatting the same way escaped control
+     * characters did before the {@code estimate_string_length} fix.
      */
     long estimateNumberLength(double d) {
         if (!Double.isFinite(d)) {
             // SIMDJSON_ENABLE_NAN_INF defaults to 0, so invalid numbers render as "null".
             return 4; // "null" for invalid numbers
         }
-        return formatG17(d).length();
+        return ToChars.toChars(d).length();
     }
 
     long estimateNumberLength(long i) {
@@ -327,88 +341,6 @@ public final class JsonStructureAnalyzer {
     long estimateNumberLengthUnsigned(long u) {
         // u holds the raw 64-bit pattern of an unsigned value.
         return Long.toUnsignedString(u).length();
-    }
-
-    /**
-     * Emulate C {@code printf("%.17g", value)}: 17 significant digits, trailing zeros
-     * removed, choosing fixed or scientific notation by the decimal exponent.
-     *
-     * <p>Delegates the 17-significant-digit rounding to {@link BigDecimal}, whose
-     * exact binary64-to-decimal conversion matches C's correctly-rounded output
-     * (Java's {@code String.format("%.16e")} rounds incorrectly for some values).
-     */
-    static String formatG17(double value) {
-        if (value == 0.0) {
-            return Double.doubleToRawLongBits(value) < 0 ? "-0" : "0";
-        }
-        boolean negative = value < 0;
-        double abs = Math.abs(value);
-
-        BigDecimal rounded =
-                new BigDecimal(abs).round(new MathContext(17, RoundingMode.HALF_EVEN));
-        // C strips trailing zeros (and the point) from the "%.17g" output.
-        rounded = rounded.stripTrailingZeros();
-
-        int exponent = rounded.precision() - rounded.scale() - 1;
-        BigDecimal mantissa = rounded.scaleByPowerOfTen(-exponent); // 1 <= |x| < 10
-
-        StringBuilder digits = new StringBuilder(17);
-        String plain = mantissa.abs().toPlainString();
-        for (int i = 0; i < plain.length(); i++) {
-            char c = plain.charAt(i);
-            if (c != '.') {
-                digits.append(c);
-            }
-        }
-        // Trim insignificant trailing zeros (e.g. "1.0" for 1.0 becomes "1").
-        int end = digits.length();
-        while (end > 1 && digits.charAt(end - 1) == '0') {
-            end--;
-        }
-        digits.setLength(end);
-
-        String result = renderG(digits, exponent);
-        return negative ? "-" + result : result;
-    }
-
-    /** Render stripped significant digits with C {@code %g} notation rules (precision 17). */
-    private static String renderG(StringBuilder digits, int exponent) {
-        final int precision = 17;
-        int n = digits.length();
-        if (exponent < -4 || exponent >= precision) {
-            // Scientific notation
-            StringBuilder sb = new StringBuilder();
-            sb.append(digits.charAt(0));
-            if (n > 1) {
-                sb.append('.').append(digits, 1, n);
-            }
-            sb.append('e');
-            sb.append(exponent < 0 ? '-' : '+');
-            int absExp = Math.abs(exponent);
-            if (absExp < 10) {
-                sb.append('0');
-            }
-            sb.append(absExp);
-            return sb.toString();
-        }
-        // Fixed notation
-        StringBuilder sb = new StringBuilder();
-        if (exponent >= 0) {
-            int intDigits = exponent + 1;
-            for (int i = 0; i < intDigits; i++) {
-                sb.append(i < n ? digits.charAt(i) : '0');
-            }
-            if (n > intDigits) {
-                sb.append('.').append(digits, intDigits, n);
-            }
-        } else {
-            sb.append("0.");
-            for (int i = 0; i < -exponent - 1; i++) {
-                sb.append('0');
-            }
-            sb.append(digits, 0, n);
-        }
-        return sb.toString();
     }
 
     // ------------------------------------------------------------------
@@ -500,8 +432,10 @@ public final class JsonStructureAnalyzer {
         TableColumnType common = TableColumnType.UNKNOWN;
         for (TableValue v : values) {
             TableColumnType t = classifyTableValue(v.elem.type());
+            // Null cannot be projected into object or array columns. Keep these
+            // values intact by falling back to ordinary value formatting.
             if (t == TableColumnType.UNKNOWN) {
-                continue;
+                return;
             }
             if (common == TableColumnType.UNKNOWN) {
                 common = t;
@@ -518,11 +452,15 @@ public final class JsonStructureAnalyzer {
 
         if (common == TableColumnType.OBJECT) {
             Map<String, Integer> columnIndex = new LinkedHashMap<>();
+            // Last row (1-based) that filled each column, to detect duplicate keys.
+            List<Integer> columnLastRow = new ArrayList<>();
+            int row = 0;
             for (TableValue v : values) {
                 if (v.elem.type() != ElementType.OBJECT) {
                     continue;
                 }
                 DomObject obj = v.elem.getObject();
+                row++;
 
                 int fieldIdx = 0;
                 for (KeyValuePair field : obj) {
@@ -533,12 +471,23 @@ public final class JsonStructureAnalyzer {
                         columnIndex.put(field.key(), colIdx);
                         TableColumn column = new TableColumn();
                         column.setKey(field.key());
+                        column.setHasKey(true);
                         column.setKeyWidth(estimateStringLength(field.key()));
                         outColumns.add(column);
                         perColumnValues.add(new ArrayList<>());
+                        columnLastRow.add(0);
                     } else {
                         colIdx = existing;
                     }
+                    // A row with a duplicate key cannot be laid out as a table: each
+                    // column holds one value per row, so the later duplicates would be
+                    // lost. Returning no columns also disables the aligned compact
+                    // multiline layout for this array, which needs the same columns.
+                    if (columnLastRow.get(colIdx) == row) {
+                        outColumns.clear();
+                        return;
+                    }
+                    columnLastRow.set(colIdx, row);
                     ElementMetrics fieldMetrics = (v.metrics != null
                             && fieldIdx < v.metrics.children.size())
                             ? v.metrics.children.get(fieldIdx) : null;
@@ -592,7 +541,7 @@ public final class JsonStructureAnalyzer {
         }
 
         for (TableColumn col : columns) {
-            if (!col.key().isEmpty()) {
+            if (col.hasKey()) {
                 width += col.keyWidth();
                 width += currentOpts.isColonPadding() ? 2 : 1;
             }

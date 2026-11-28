@@ -61,6 +61,26 @@ class OnDemandParserTest {
     }
 
     @Test
+    void wrongRootTypeReportsIncorrectType() {
+        // Upstream gates the root token before the end-of-document sentinel check
+        // (value_iterator::start_root_object / start_root_array both call start_container first),
+        // so asking for the other container kind is a type error, not a truncation error: an
+        // array-rooted document must not be reported as INCOMPLETE_ARRAY_OR_OBJECT just because
+        // its last structural token is `]` rather than `}`.
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument arr = parser.iterate("[{\"a\":1},{\"b\":2}]");
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, arr::getObject).error());
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, arr::countFields).error());
+
+            OnDemandDocument obj = parser.iterate("{\"a\":1}");
+            assertEquals(ErrorCode.INCORRECT_TYPE,
+                    assertThrows(SimdjsonError.class, obj::getArray).error());
+        }
+    }
+
+    @Test
     void skipChildIncompleteContainer() {
         // Mirrors upstream ondemand_error_tests.skip_child_incomplete_container: walking a whole
         // unclosed container via json_iterator::skip_child must report INCOMPLETE_ARRAY_OR_OBJECT,

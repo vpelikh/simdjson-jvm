@@ -435,6 +435,174 @@ class FracturedJsonTest {
                 FracturedJson.fracturedJson(parse("[1,22,333]"), scalarRight));
     }
 
+    // Formatting must not change the content: re-parsing the output and
+    // minifying it must give the same JSON as minifying the input. Table rows
+    // order their keys by first occurrence across rows, so only use this with
+    // inputs whose rows already have their keys in a consistent order.
+    private void assertSameContent(String input, String formatted) {
+        assertEquals(DomSerialization.serialize(parse(input)),
+                DomSerialization.serialize(parse(formatted)),
+                "Formatted output changed content:\n" + formatted);
+    }
+
+    // An empty key is a valid key. Table rows used to drop it, together with the
+    // colon, which produced invalid JSON such as [ [ {1} ] ].
+    // Mirrors C++ table_format_empty_key_test.
+    @Test
+    void tableFormatEmptyKey() {
+        String json = "[[{\"\":1}]]";
+        String formatted = FracturedJson.fracturedJson(parse(json));
+        assertEquals(
+                "[\n"
+                        + "    [ {\"\": 1} ]\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+
+        // Table with an empty-key column, including blank padding for a row.
+        String table = "{\"t\":[{\"\":1,\"b\":2},{\"\":10}]}";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(30);
+        String formattedTable = FracturedJson.fracturedJson(parse(table), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"t\": [\n"
+                        + "        {\"\": 1 , \"b\": 2},\n"
+                        + "        {\"\": 10        }\n"
+                        + "    ]\n"
+                        + "}",
+                formattedTable);
+        assertSameContent(table, formattedTable);
+    }
+
+    // Duplicate keys are valid JSON (RFC 8259 only says names SHOULD be unique)
+    // and the DOM keeps them. A table column holds one value per row, so table
+    // rows used to lose every duplicate after the first one.
+    // Mirrors C++ table_format_duplicate_key_test.
+    @Test
+    void tableFormatDuplicateKey() {
+        String json = "[[{\"a\":1,\"a\":2}]]";
+        String formatted = FracturedJson.fracturedJson(parse(json));
+        assertEquals(
+                "[\n"
+                        + "    [ {\"a\": 1, \"a\": 2} ]\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+
+        String table = "{\"t\":[{\"a\":1,\"a\":2},{\"a\":3}]}";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(30);
+        String formattedTable = FracturedJson.fracturedJson(parse(table), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"t\": [\n"
+                        + "        {\"a\": 1, \"a\": 2},\n"
+                        + "        {\"a\": 3}\n"
+                        + "    ]\n"
+                        + "}",
+                formattedTable);
+        assertSameContent(table, formattedTable);
+
+        // Keys are compared after unescaping: "\u0061" is a duplicate of "a".
+        String escaped = "[[{\"a\":1,\"\\u0061\":2}]]";
+        String formattedEscaped = FracturedJson.fracturedJson(parse(escaped));
+        assertEquals(
+                "[\n"
+                        + "    [ {\"a\": 1, \"a\": 2} ]\n"
+                        + "]",
+                formattedEscaped);
+        assertSameContent(escaped, formattedEscaped);
+    }
+
+    // Null is a value, not a missing row or cell. It must survive formatting
+    // alongside objects or arrays, including recursively aligned columns.
+    // Mirrors C++ table_format_null_container_test.
+    @Test
+    void tableFormatNullContainer() {
+        String[] inputs = {
+                "[{\"a\":{\"x\":1}},{\"a\":null}]",
+                "[{\"a\":[1]},{\"a\":null}]",
+                "[[[1]],[null]]",
+                "[[{\"x\":1}],[null]]",
+                "[null,{\"a\":1},{\"a\":22},null]",
+                "[null,[1],[22],null]",
+                "[{\"a\":{\"x\":1}},{\"a\":null},{\"a\":{\"x\":2}}]",
+                "[[[{\"x\":1}],[null]]]",
+        };
+        FracturedJsonOptions[] options = new FracturedJsonOptions[3];
+        // Exercise defaults, table layout, and aligned compact multiline layout.
+        options[0] = new FracturedJsonOptions();
+        options[1] = new FracturedJsonOptions();
+        options[1].setMaxInlineComplexity(0);
+        options[1].setEnableCompactMultiline(false);
+        options[2] = new FracturedJsonOptions();
+        options[2].setMaxInlineComplexity(0);
+        options[2].setEnableTableFormat(false);
+        options[2].setMinCompactArrayRowItems(1);
+        for (FracturedJsonOptions opts : options) {
+            for (String json : inputs) {
+                assertSameContent(json, FracturedJson.fracturedJson(parse(json), opts));
+            }
+        }
+    }
+
+    // Regression test: table column padding with strings containing control
+    // characters. The old estimate counted every control character as a
+    // two-character escape, but the writer emits most of them as six-character
+    // numeric escapes, so the column came out too narrow and the next column
+    // no longer lined up. Forces table formatting with a tight line budget and
+    // checks the escaped cells keep the "\"b\"" column at the same index in
+    // both rows. Mirrors C++ table_format_tab_control_char_test.
+    @Test
+    void tableFormatEscapedControlCharAlignment() {
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(40);
+
+        // A NUL character is emitted as the six-character escape \u0000.
+        String nul = "[{\"a\":\"\\u0000\",\"b\":\"x\"},{\"a\":\"hello\",\"b\":\"y\"}]";
+        String formattedNul = FracturedJson.fracturedJson(parse(nul), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\": \"\\u0000\", \"b\": \"x\"},\n"
+                        + "    {\"a\": \"hello\",  \"b\": \"y\"}\n"
+                        + "]",
+                formattedNul);
+        assertSameContent(nul, formattedNul);
+
+        // A tab is emitted as the two-character escape \t.
+        String tab = "[{\"a\":\"p\\u0009q\",\"b\":\"x\"},{\"a\":\"hello\",\"b\":\"y\"}]";
+        String formattedTab = FracturedJson.fracturedJson(parse(tab), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\": \"p\\tq\",  \"b\": \"x\"},\n"
+                        + "    {\"a\": \"hello\", \"b\": \"y\"}\n"
+                        + "]",
+                formattedTab);
+        assertSameContent(tab, formattedTab);
+    }
+
+    // Regression test: a double column in a table must align like any other.
+    // The estimate counted a snprintf("%.17g") width, which over-counts against
+    // the shortest form written with to_chars ("0.1" became 19 chars via
+    // "0.10000000000000001"), so one row padded to 19 and the other did not,
+    // and the next column no longer lined up.
+    // Mirrors C++ table_format_double_column_alignment_test.
+    @Test
+    void tableFormatDoubleColumnAlignment() {
+        String json = "[{\"x\":0.5,\"y\":1},{\"x\":0.1,\"y\":2}]";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(40);
+        String formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"x\": 0.5, \"y\": 1},\n"
+                        + "    {\"x\": 0.1, \"y\": 2}\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+    }
+
     @Test
     void alwaysExpandDepth() {
         FracturedJsonOptions root = new FracturedJsonOptions();

@@ -178,12 +178,19 @@ class JsonStructureAnalyzerTest {
     }
 
     @Test
-    void g17MatchesCFloatFormatting() {
-        // C printf("%.17g", ...) outputs.
-        assertEquals("0.10000000000000001", JsonStructureAnalyzer.formatG17(0.1));
-        assertEquals("3.1415899999999999", JsonStructureAnalyzer.formatG17(3.14159));
-        assertEquals("1", JsonStructureAnalyzer.formatG17(1.0));
-        assertEquals("1e+20", JsonStructureAnalyzer.formatG17(1e20));
-        assertEquals("-2.7782046333310231e+19", JsonStructureAnalyzer.formatG17(-2.778204633331023e19));
+    void doubleEstimateMatchesEmittedToCharsForm() {
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        String[] literals = {"0.1", "1.111", "1.0", "0.5", "1e20", "-2.778204633331023e19"};
+        for (String literal : literals) {
+            double value = parse(literal).getDouble();
+            ElementMetrics m = analyzer().analyze(parse(literal), opts);
+            // The estimate must equal the emitted shortest-round-trip width, not the
+            // former snprintf("%.17g") spelling.
+            assertEquals(ToChars.toChars(value).length(), m.estimatedInlineLen, literal);
+        }
+        // The motivating cases from upstream #2933: %.17g spells 0.1 as 19 characters.
+        assertEquals(3, analyzer().analyze(parse("0.1"), opts).estimatedInlineLen); // "0.1"
+        assertEquals(3, analyzer().analyze(parse("1.0"), opts).estimatedInlineLen); // "1.0"
+        assertEquals(5, analyzer().analyze(parse("1.111"), opts).estimatedInlineLen); // "1.111"
     }
 }
