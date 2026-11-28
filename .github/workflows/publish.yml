@@ -225,3 +225,34 @@ jobs:
           echo "Published \`io.github.vpelikh:simdjson-jvm:$VERSION\` :tada:" >> "$GITHUB_STEP_SUMMARY"
           echo "* search: https://search.maven.org/artifact/io.github.vpelikh/simdjson-jvm/$VERSION/jar" >> "$GITHUB_STEP_SUMMARY"
           echo "* gradle.properties is now \`version=$NEXT_VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Previous stable tag (not the one just pushed) => changelog range.
+          prev="$(git ls-remote --tags origin 'refs/tags/v*' \
+            | sed -E 's#.*refs/tags/##' | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' \
+            | sort -V | grep -vx "v$VERSION" | tail -n1 || true)"
+          range="HEAD"
+          [ -n "$prev" ] && range="${prev}..HEAD"
+          {
+            echo "## What's Changed"
+            echo
+            # Conventional commit subjects make naturally informative changelog lines.
+            git log "$range" --no-merges --pretty=format:'- %s (%h)' | head -n 40
+            echo
+            echo
+            echo "**Maven Central:** \`io.github.vpelikh:simdjson-jvm:$VERSION\`"
+            echo
+            echo "https://repo1.maven.org/maven2/io/github/vpelikh/simdjson-jvm/$VERSION/"
+            if [ -n "$prev" ]; then
+              echo
+              echo "**Full diff:** https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...v$VERSION"
+            fi
+          } > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
+          # Idempotent across re-dispatches of the same release.
+          gh release create "v$VERSION" --title "v$VERSION" --notes-file RELEASE_NOTES.md \
+            || echo "::notice::GitHub release v$VERSION already exists — skipped."
