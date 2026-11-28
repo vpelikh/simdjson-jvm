@@ -166,8 +166,9 @@ public final class JsonPathUtil {
      * of a JSONPath.
      *
      * @param jsonPath the JSONPath (may start with {@code $})
-     * @return the key and the remaining path; an empty {@code key} with a non-empty path
-     *         indicates a malformed expression
+     * @return the key and the remaining path ({@code "*"} for a {@code [*]} wildcard, the digits
+     *         of a bracketed array index such as {@code [12]}, or an empty {@code key} with a
+     *         non-empty path indicating a malformed expression)
      */
     public static PathStep getNextKeyAndJsonPath(String jsonPath) {
         if (jsonPath.isEmpty()) {
@@ -206,6 +207,18 @@ public final class JsonPathUtil {
         } else if (i + 2 < jsonPath.length() && jsonPath.charAt(i) == '['
                 && jsonPath.charAt(i + 1) == '*' && jsonPath.charAt(i + 2) == ']') {
             return new PathStep("*", jsonPath.substring(i + 3));
+        } else if (i < jsonPath.length() && jsonPath.charAt(i) == '[') {
+            // Bracketed array index: [0] or [123]. Only a run of one or more digits closed by
+            // ']' parses; anything else leaves the key empty (malformed) without advancing,
+            // mirroring the upstream branch order in get_next_key_and_json_path. Without this
+            // segment shape ($[*][0], $.a[0][*]) parsed as a malformed step instead of an index.
+            int j = i + 1;
+            while (j < jsonPath.length() && jsonPath.charAt(j) >= '0' && jsonPath.charAt(j) <= '9') {
+                j++;
+            }
+            if (j > i + 1 && j < jsonPath.length() && jsonPath.charAt(j) == ']') {
+                return new PathStep(jsonPath.substring(i + 1, j), jsonPath.substring(j + 1));
+            }
         }
         return new PathStep("", jsonPath.substring(i));
     }

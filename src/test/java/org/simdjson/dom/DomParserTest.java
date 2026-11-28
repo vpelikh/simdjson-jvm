@@ -666,4 +666,100 @@ class DomParserTest {
             assertEquals(0, root.atPathWithWildcard("$[*]").size());
         }
     }
+
+    /** Collects the int64 payloads of a wildcard walk result. */
+    private static java.util.List<Long> walkValues(DomElement root, String path) {
+        java.util.List<Long> got = new java.util.ArrayList<>();
+        for (DomElement e : root.atPathWithWildcard(path)) {
+            got.add(e.getInt64());
+        }
+        return got;
+    }
+
+    /**
+     * Mirror of the C++ {@code wildcard_skip_nonmatching_elements_issue_2906}
+     * (ondemand_wildcard_tests.cpp), exercised through the DOM wildcard walk that shares the
+     * same step parser: branches that do not match the rest of the path are skipped instead of
+     * aborting the walk, and bracketed array index segments ({@code [0]}, {@code [12]}) now parse
+     * as steps, so shapes like {@code $[0][*]} yield matches where they previously failed with
+     * INVALID_JSON_POINTER.
+     */
+    @Test
+    void wildcardSkipsNonMatchingElements() {
+        try (DomParser parser = new DomParser()) {
+            // 1. Missing field in array wildcard: elements without "id" are skipped.
+            assertEquals(java.util.List.of(1L, 3L, 4L), walkValues(
+                    parser.parse("{\"items\":[{\"id\":1},{\"other\":2},{\"id\":3},{\"id\":4}]}"),
+                    "$.items[*].id"));
+
+            // 2. Missing field in object wildcard: fields without "id" are skipped.
+            assertEquals(java.util.List.of(1L, 3L), walkValues(
+                    parser.parse("{\"k1\":{\"id\":1},\"k2\":{\"other\":2},\"k3\":{\"id\":3}}"),
+                    "$.*.id"));
+
+            // 3. Deeper missing field: $.items[*].a.b where one "a" is {} or scalar.
+            assertEquals(java.util.List.of(1L, 4L), walkValues(
+                    parser.parse("{\"items\":[{\"a\":{\"b\":1}},{\"a\":{}},{\"a\":123},{\"a\":{\"b\":4}}]}"),
+                    "$.items[*].a.b"));
+
+            // 4. Scalar and array elements in array wildcard with field path.
+            assertEquals(java.util.List.of(1L, 3L), walkValues(
+                    parser.parse("{\"items\":[{\"id\":1},42,[1,2],{\"id\":3}]}"),
+                    "$.items[*].id"));
+
+            // 5. Array index after wildcard: $.items[*][0] skips empty arrays and non-arrays.
+            assertEquals(java.util.List.of(10L, 30L), walkValues(
+                    parser.parse("{\"items\":[[10,20],[],{\"not\":\"array\"},[30,40]]}"),
+                    "$.items[*][0]"));
+
+            // 6. Missing field before wildcard: an empty result, not an error.
+            assertEquals(0, parser.parse("{\"items\":[{\"id\":1}]}")
+                    .atPathWithWildcard("$.missing[*].id").size());
+
+            // 7. Plain index segments: $.matrix[0][1].
+            assertEquals(java.util.List.of(20L), walkValues(
+                    parser.parse("{\"matrix\":[[10,20],[30,40]]}"), "$.matrix[0][1]"));
+
+            // Bracketed index immediately followed by a wildcard: $[0][*] and $.a[0][*] must
+            // resolve the index step (the get_next_key_and_json_path [digits] branch) instead of
+            // reporting the segment as malformed.
+            assertEquals(java.util.List.of(1L, 2L), walkValues(
+                    parser.parse("[[1,2],[3,4]]"), "$[0][*]"));
+            assertEquals(java.util.List.of(10L, 20L), walkValues(
+                    parser.parse("{\"a\":[[10,20],[30]]}"), "$.a[0][*]"));
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code wildcard_index_segment_validation} (ondemand_wildcard_tests.cpp):
+     * bracketed index segments follow the same rules as JSON pointers — no leading zeros, and an
+     * index beyond the range reports INDEX_OUT_OF_BOUNDS. Out of bounds / malformed indexes below
+     * a wildcard yield an empty result instead of an error.
+     */
+    @Test
+    void wildcardIndexSegmentValidation() {
+        final String json = "{\"a\":[10,20,30],\"items\":[{\"a\":[1,2]},{\"a\":[3]}]}";
+        try (DomParser parser = new DomParser()) {
+            assertEquals(java.util.List.of(20L), walkValues(parser.parse(json), "$.a[1]"));
+            // Leading zeros remain invalid pointers on the plain lane…
+            assertEquals(ErrorCode.INVALID_JSON_POINTER, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a[01]")).error());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a[007]")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a[3]")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a[18446744073709551616]")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a[18446744073709551618]")).error());
+            assertEquals(ErrorCode.INDEX_OUT_OF_BOUNDS, assertThrows(SimdjsonError.class,
+                    () -> parser.parse(json).atPathWithWildcard("$.a.18446744073709551618")).error());
+            // …but are skipped when reached through a wildcard, yielding no matches.
+            assertEquals(java.util.List.of(2L), walkValues(parser.parse(json), "$.items[*].a[1]"));
+            assertEquals(0, parser.parse(json).atPathWithWildcard("$.items[*].a[01]").size());
+            assertEquals(0, parser.parse(json)
+                    .atPathWithWildcard("$.items[*].a[18446744073709551617]").size());
+            assertEquals(0, parser.parse(json).atPathWithWildcard("$.a[9][*]").size());
+        }
+    }
 }
