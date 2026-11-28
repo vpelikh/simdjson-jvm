@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -391,6 +392,57 @@ class OnDemandDocumentStreamTest {
                 }
                 assertEquals(c[2], got, "input: " + c[1]);
                 assertEquals(c[3], stream.truncatedBytes(), "truncated for " + c[1]);
+            }
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code stream_stops_after_fatal_error}
+     * (ondemand_document_stream_tests.cpp): a structural error abandons the current document's
+     * iterator; document_stream must stop at that document and report its error instead of
+     * walking the abandoned iterator without a parser. The exception-throwing JVM iteration
+     * corresponds to upstream redelivering the broken document once and then ending.
+     */
+    @Test
+    void streamStopsAfterFatalError() {
+        StringBuilder lines = new StringBuilder("{\"a\" 1}\n");
+        StringBuilder seq = new StringBuilder("\u001E{\"a\" 1}\n");
+        StringBuilder commas = new StringBuilder("{\"a\" 1},");
+        for (int i = 0; i < 20; i++) {
+            lines.append("{\"b\":2}\n");
+            seq.append("\u001E{\"b\":2}\n");
+            commas.append("{\"b\":2},");
+        }
+        Object[][] cases = {
+            {lines.toString(), StreamFormat.WHITESPACE_DELIMITED},
+            {lines.toString(), StreamFormat.NEWLINE_DELIMITED},
+            {seq.toString(), StreamFormat.JSON_SEQUENCE},
+            {commas.toString(), StreamFormat.COMMA_DELIMITED},
+        };
+        for (Object[] c : cases) {
+            byte[] json = ((String) c[0]).getBytes(StandardCharsets.UTF_8);
+            for (long batchSize : new long[]{json.length, 64}) {
+                try (OnDemandParser parser = new OnDemandParser()) {
+                    OnDemandDocumentStream stream =
+                            parser.iterateMany(json, batchSize, (StreamFormat) c[1]);
+                    java.util.Iterator<OnDemandDocument> it = stream.iterator();
+                    assertTrue(it.hasNext(), "input: " + c[1]);
+                    OnDemandDocument doc = it.next();
+                    // The broken first document fails while walking its fields. JVM container
+                    // iterators report a fatal walk by ending with NoSuchElementException (their
+                    // established convention); upstream C++ reports TAPE_ERROR straight out of
+                    // unescaped_key(). Either way the shared iterator ends up abandoned.
+                    assertThrows(java.util.NoSuchElementException.class, () -> {
+                        for (OnDemandField field : doc.getObject()) {
+                            field.unescapedKey();
+                        }
+                    }, "walk " + c[1] + " batch " + batchSize);
+                    // …and advancing further stops the stream with that fatal error instead of
+                    // walking past the broken document (which used to crash or misparse).
+                    assertEquals(ErrorCode.TAPE_ERROR,
+                            assertThrows(SimdjsonError.class, it::hasNext).error(),
+                            "advance " + c[1] + " batch " + batchSize);
+                }
             }
         }
     }

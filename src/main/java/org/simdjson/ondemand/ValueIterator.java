@@ -100,6 +100,35 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         jsonIter.abandon();
     }
 
+    /**
+     * Record a fatal walk error on the shared iterator without abandoning it, mirroring the
+     * C++ {@code json_iterator::report_error}. Recoverable codes (a bad type or a missing
+     * field) must not end iteration, so they are ignored here. Once recorded, the lanes that
+     * re-walk a document from its start report the stored error instead of parsing the broken
+     * position again.
+     */
+    void recordWalkError(ErrorCode e) {
+        if (e != null && e != ErrorCode.SUCCESS
+                && e != ErrorCode.INCORRECT_TYPE && e != ErrorCode.NO_SUCH_FIELD) {
+            jsonIter.recordError(e);
+        }
+    }
+
+    /**
+     * Record a fatal walk error and let go of the iterator, mirroring the C++
+     * {@code json_iterator::report_error} + {@code abandon()} pairing. Recoverable codes leave
+     * the iterator alone, exactly as in {@code recordWalkError}; unlike that helper, the walk
+     * cannot be resumed afterwards, which is what stops a stream from serving the truncated
+     * document it failed on.
+     */
+    void abandonFatal(ErrorCode e) {
+        if (e != null && e != ErrorCode.SUCCESS
+                && e != ErrorCode.INCORRECT_TYPE && e != ErrorCode.NO_SUCH_FIELD) {
+            jsonIter.recordError(e);
+            jsonIter.abandon();
+        }
+    }
+
     // ------------------------------------------------------------------
     // Scalar access
     // ------------------------------------------------------------------
@@ -365,12 +394,12 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
     ErrorCode checkRootObject() {
         if (!jsonIter.streaming()) {
             if (ubyte(jsonIter.peekLast()) != '}') {
-                jsonIter.abandon();
+                abandonFatal(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT);
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
             }
             if (ubyte(jsonIter.peekAt(jsonIter.endPosition())) == '}'
                     && !jsonIter.balanced()) {
-                jsonIter.abandon();
+                abandonFatal(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT);
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
             }
         }
@@ -858,6 +887,9 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         try {
             return findFieldRawImpl(key);
         } catch (SimdjsonError ex) {
+            // Fatal walk errors poison later lookups: remember the code (report_error) so
+            // that rewinding and re-walking an abandoned iterator can report it.
+            recordWalkError(ex.error());
             abandon();
             throw ex;
         }
@@ -906,6 +938,9 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         try {
             return findFieldUnorderedRawImpl(key);
         } catch (SimdjsonError ex) {
+            // Fatal walk errors poison later lookups: remember the code (report_error) so
+            // that rewinding and re-walking an abandoned iterator can report it.
+            recordWalkError(ex.error());
             abandon();
             throw ex;
         }

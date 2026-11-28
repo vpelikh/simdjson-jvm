@@ -559,6 +559,64 @@ class OnDemandParserTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code at_pointer_after_fatal_error} (ondemand_json_pointer_tests.cpp):
+     * a structural error abandons the document, so at_pointer must report that error on every
+     * later lookup instead of rewinding and walking the abandoned iterator.
+     */
+    @Test
+    void atPointerAfterFatalError() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String missingColon = "{\"a\";1,\"b\":2}";
+            OnDemandDocument doc = parser.iterate(missingColon);
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/a")).error());
+            assertFalse(doc.isAlive());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/b")).error());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("")).error());
+            // A document that is no longer alive cannot be rewound either.
+            doc.rewind();
+            assertFalse(doc.isAlive());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPointer("/b")).error());
+
+            OnDemandDocument doc2 = parser.iterate("{\"a\":1 \"b\":2}");
+            assertEquals(1L, doc2.atPointer("/a").getInt64());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc2.atPointer("/b")).error());
+            assertFalse(doc2.isAlive());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc2.atPointer("/a")).error());
+
+            OnDemandDocument doc3 = parser.iterate("{\"a\":1,\"b\":2");
+            assertEquals(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT,
+                    assertThrows(SimdjsonError.class, () -> doc3.atPointer("/a")).error());
+            assertFalse(doc3.isAlive());
+            assertEquals(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT,
+                    assertThrows(SimdjsonError.class, () -> doc3.atPointer("/b")).error());
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code at_path_after_fatal_error} (ondemand_json_path_tests.cpp):
+     * after a fatal error abandoned the document, at_path must report the error rather than
+     * rewind and walk it again.
+     */
+    @Test
+    void atPathAfterFatalError() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate("{\"a\":1 \"b\":2}");
+            assertEquals(1L, doc.atPath("$.a").getInt64());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPath("$.b")).error());
+            assertFalse(doc.isAlive());
+            assertEquals(ErrorCode.TAPE_ERROR,
+                    assertThrows(SimdjsonError.class, () -> doc.atPath("$.a")).error());
+        }
+    }
+
     @Test
     void atPathNavigates() {
         try (OnDemandParser parser = new OnDemandParser()) {

@@ -46,6 +46,10 @@ public final class OnDemandArrayIterator implements Iterator<OnDemandValue> {
                 finished = true;
             }
         } catch (SimdjsonError ex) {
+            // A fatal walk error is recorded on the shared iterator (mirroring
+            // json_iterator::report_error) so the stream stops and reports it later; the
+            // iterator itself stays alive, matching this class's established iteration model.
+            iter.recordWalkError(ex.error());
             error = ex.error();
         }
     }

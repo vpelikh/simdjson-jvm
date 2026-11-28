@@ -395,6 +395,14 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
      */
     private void nextDocument() {
         JsonIterator iter = doc.iter();
+        // Iteration stops at the first document that met a fatal error. The error may have
+        // abandoned the document's iterator, which then no longer has a parser to walk the rest
+        // of the document with. Port of the is_alive() guard in next_document.
+        if (!iter.isAlive() || (iter.error() != null && iter.error() != ErrorCode.SUCCESS)) {
+            error = iter.error() != null && iter.error() != ErrorCode.SUCCESS
+                    ? iter.error() : ErrorCode.TAPE_ERROR;
+            return;
+        }
         int delimiter = hasDocumentDelimiter() ? documentDelimiter() : 0;
         if (delimiter != 0 && error == ErrorCode.SUCCESS && iter.depth() > 0
                 && skipToDelimiter(delimiter)) {

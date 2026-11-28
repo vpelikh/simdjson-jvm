@@ -442,14 +442,16 @@ public final class OnDemandDocument {
      *
      * <p>Port of {@code document::at_pointer}. The empty pointer returns the document root
      * (or {@link ErrorCode#SCALAR_DOCUMENT_AS_VALUE} for a scalar); key matching does not
-     * unescape keys.
+     * unescape keys. After a fatal error abandoned the document, the lookup reports that
+     * error: the document can no longer be rewound and walked again.
      *
      * @param jsonPointer the RFC 6901 JSON pointer
      * @return the pointed-to value
-     * @throws SimdjsonError if the value cannot be resolved
+     * @throws SimdjsonError if the value cannot be resolved, or carries the fatal error
+     *         (e.g., {@link ErrorCode#TAPE_ERROR}) that ended an earlier call
      */
     public OnDemandValue atPointer(String jsonPointer) {
-        rewind();
+        tryRewind();
         if (jsonPointer.isEmpty()) {
             return getValue();
         }
@@ -468,12 +470,16 @@ public final class OnDemandDocument {
      * Get the value associated with the given JSONPath expression. Rewinds the document
      * between calls.
      *
+     * <p>After a fatal error abandoned the document, the lookup reports that error instead of
+     * walking the abandoned iterator again.
+     *
      * @param jsonPath the JSONPath expression
      * @return the pointed-to value
-     * @throws SimdjsonError if the path is invalid
+     * @throws SimdjsonError if the path is invalid, or carries the fatal error (e.g.,
+     *         {@link ErrorCode#TAPE_ERROR}) that ended an earlier call
      */
     public OnDemandValue atPath(String jsonPath) {
-        rewind();
+        tryRewind();
         if (jsonPath.isEmpty()) {
             return getValue();
         }
@@ -490,10 +496,23 @@ public final class OnDemandDocument {
 
     /**
      * Reset the iterator to the beginning of the document, as if freshly created. This
-     * invalidates all previously created values, arrays and objects.
+     * invalidates all previously created values, arrays and objects. A document that is no
+     * longer alive (see {@link #isAlive()}) cannot be rewound: it is left as it is.
      */
     public void rewind() {
         iterOrThrow().rewind();
+    }
+
+    /**
+     * Rewind for the lookups that walk the whole document from its start ({@code at_pointer},
+     * {@code at_path}). Unlike {@link #rewind()}, an abandoned document cannot be walked
+     * again: its fatal error is reported instead. Mirrors {@code SIMDJSON_TRY(iter.rewind())}.
+     */
+    private void tryRewind() {
+        ErrorCode e = iterOrThrow().rewind();
+        if (e != ErrorCode.SUCCESS) {
+            throw new SimdjsonError(e);
+        }
     }
 
     /**

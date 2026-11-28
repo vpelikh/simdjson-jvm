@@ -95,6 +95,14 @@ final class JsonIterator {
         depth = 0;
     }
 
+    /**
+     * Record a fatal error encountered outside {@code reportError}, so that later walks of an
+     * abandoned iterator can report it (see {@code json_iterator::report_error}).
+     */
+    void recordError(ErrorCode e) {
+        error = e;
+    }
+
     /** Tell whether we should run in streaming mode. */
     boolean streaming() {
         return streaming;
@@ -338,12 +346,20 @@ final class JsonIterator {
         return count == 0;
     }
 
-    /** Reset the iterator to the beginning of the document, as if freshly created. */
-    void rewind() {
+    /**
+     * Reset the iterator to the beginning of the document, as if freshly created. An iterator
+     * that is no longer alive (abandoned after a fatal error) has no parser to rewind with: it
+     * is left as it is and its error is returned. Port of {@code json_iterator::rewind}.
+     */
+    ErrorCode rewind() {
+        if (!isAlive()) {
+            return error != null ? error : ErrorCode.UNINITIALIZED;
+        }
         token.setPosition(rootPosition());
         stringBufLoc = 0;
         depth = 1;
         error = null;
+        return ErrorCode.SUCCESS;
     }
 
     @Override
