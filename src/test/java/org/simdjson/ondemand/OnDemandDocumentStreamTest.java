@@ -293,6 +293,39 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code source_of_unclosed_last_document}
+     * (ondemand_document_stream_tests.cpp): an invalid last document that is never closed
+     * ("[1 2") must not have its {@code source()} run past the end of the input, whatever the
+     * padding holds. The structural index at {@code n_structural_indexes} is the end of the
+     * batch, not a token to be read as a closing bracket.
+     */
+    @Test
+    void sourceOfUnclosedLastDocument() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String input = "[1] [1 2";
+            byte[] raw = input.getBytes(StandardCharsets.UTF_8);
+            for (char pad : new char[]{'\0', ']'}) {
+                byte[] buffer = java.util.Arrays.copyOf(raw, raw.length
+                        + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING);
+                java.util.Arrays.fill(buffer, raw.length, buffer.length, (byte) pad);
+                org.simdjson.PaddedStringView view = new org.simdjson.PaddedStringView(
+                        java.lang.foreign.MemorySegment.ofArray(buffer), raw.length, buffer.length);
+                OnDemandDocumentStream stream = parser.iterateMany(view, 1 << 20,
+                        StreamFormat.WHITESPACE_DELIMITED);
+                java.util.Iterator<OnDemandDocument> it = stream.iterator();
+                assertTrue(it.hasNext(), "pad=" + (int) pad);
+                it.next();
+                assertEquals("[1]", stream.source(), "pad=" + (int) pad);
+                assertTrue(it.hasNext(), "pad=" + (int) pad);
+                it.next();
+                assertEquals("[1 2", stream.source(), "pad=" + (int) pad);
+                assertTrue(stream.currentIndex() + stream.source().length() <= raw.length,
+                        "pad=" + (int) pad);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test

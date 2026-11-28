@@ -250,7 +250,10 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
             curStructIndex++;
         }
 
-        while (curStructIndex <= impl().nStructuralIndexes()) {
+        // The structural index at n_structural_indexes is the end of the batch, not a
+        // token: it must not be read as a closing bracket.
+        final int nStructuralIndexes = impl().nStructuralIndexes();
+        while (curStructIndex < nStructuralIndexes) {
             switch (batchBuf.get(BYTE, structural.get(INT, (long) curStructIndex * 4) & 0xffffffffL) & 0xff) {
                 case '{':
                 case '[':
@@ -267,6 +270,13 @@ public final class OnDemandDocumentStream implements Iterable<OnDemandDocument> 
                 break;
             }
             curStructIndex++;
+        }
+        // An invalid last document such as "[1 2" is never closed: it runs to the end of the
+        // batch, and not one byte past it.
+        if (curStructIndex >= nStructuralIndexes) {
+            int endSentinel = batchStart + (structural.get(INT, (long) curStructIndex * 4) & 0xffffffff);
+            return new String(buf.asSlice(currentIndex(), Math.max(0, endSentinel - currentIndex()))
+                    .toArray(ValueLayout.JAVA_BYTE), java.nio.charset.StandardCharsets.UTF_8);
         }
         int endStructural = structural.get(INT, (long) curStructIndex * 4) & 0xffffffff;
         // Absolute one-past-the-end of the document: endStructural + batchStart + 1.
