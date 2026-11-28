@@ -240,7 +240,9 @@ public final class DomArray implements Iterable<DomElement> {
                 getValues(childValues);
             } else {
                 try {
-                    childValues.add(atPointer("/" + key));
+                    // Escape '~' and '/' like parse_wildcard_json_path does before handing the
+                    // step to atPointer; plain index keys are unaffected by the escaping.
+                    childValues.add(atPointer("/" + JsonPathUtil.escapeStepKey(key)));
                 } catch (SimdjsonError e) {
                     // skip indexes that don't resolve
                 }

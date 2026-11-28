@@ -162,6 +162,36 @@ public final class JsonPathUtil {
     }
 
     /**
+     * Escape one leading segment of a wildcard JSONPath for use as a JSON pointer step,
+     * porting the step construction of {@code internal::parse_wildcard_json_path}. The step
+     * is consumed by {@code at_pointer}, which unescapes {@code ~0}/{@code ~1}, so {@code '~'}
+     * and {@code '/'} in the key must be escaped: a raw {@code '/'} splits the step into two
+     * pointer tokens and a raw {@code '~'} invalidates it, either way addressing the wrong
+     * element.
+     *
+     * @param key the parsed path segment key
+     * @return the key with RFC 6901 escapes applied ({@code ~} becomes {@code ~0}, {@code /}
+     *         becomes {@code ~1})
+     */
+    public static String escapeStepKey(String key) {
+        if (key.indexOf('~') < 0 && key.indexOf('/') < 0) {
+            return key;
+        }
+        StringBuilder escaped = new StringBuilder(key.length() + 2);
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c == '~') {
+                escaped.append("~0");
+            } else if (c == '/') {
+                escaped.append("~1");
+            } else {
+                escaped.append(c);
+            }
+        }
+        return escaped.toString();
+    }
+
+    /**
      * Port of {@code internal::get_next_key_and_json_path}. Parses the leading key segment
      * of a JSONPath.
      *

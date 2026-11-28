@@ -272,7 +272,11 @@ public final class DomObject implements Iterable<KeyValuePair> {
                 getValues(childValues);
             } else {
                 try {
-                    childValues.add(atPointer("/" + key));
+                    // Escape '~' and '/' like parse_wildcard_json_path does before handing the
+                    // step to atPointer, which unescapes ~0/~1: an unescaped '/' would split the
+                    // step into two pointer tokens (descend a.b instead of key "a/b") and an
+                    // unescaped '~' would invalidate it (match nothing).
+                    childValues.add(atPointer("/" + JsonPathUtil.escapeStepKey(key)));
                 } catch (SimdjsonError e) {
                     // skip keys that don't resolve
                 }

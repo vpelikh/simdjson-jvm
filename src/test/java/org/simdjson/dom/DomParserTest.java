@@ -762,4 +762,24 @@ class DomParserTest {
             assertEquals(0, parser.parse(json).atPathWithWildcard("$.a[9][*]").size());
         }
     }
+
+    /**
+     * Mirror of the C++ {@code wildcard_key_with_slash_or_tilde} (dom/json_path_tests.cpp):
+     * keys containing {@code /} or {@code ~} must be escaped when a segment before a wildcard
+     * becomes a JSON pointer step ({@code ~} to {@code ~0}, {@code /} to {@code ~1}), exactly as
+     * at_path already does for the same keys. An unescaped {@code /} made {@code $.a/b.*} resolve
+     * through "a" then "b" instead of the key "a/b", and an unescaped {@code ~} made the step an
+     * invalid pointer, silently matching nothing.
+     */
+    @Test
+    void wildcardKeyWithSlashOrTilde() {
+        final String json =
+                "{\"a\":{\"b\":{\"nested\":1}},\"a/b\":{\"x\":2},\"m~n\":{\"y\":3}}";
+        try (DomParser parser = new DomParser()) {
+            // Must match the key "a/b", not descend into {"a":{"b":...}}.
+            assertEquals(java.util.List.of(2L), walkValues(parser.parse(json), "$.a/b.*"));
+            assertEquals(java.util.List.of(2L), walkValues(parser.parse(json), "$['a/b'].*"));
+            assertEquals(java.util.List.of(3L), walkValues(parser.parse(json), "$.m~n.*"));
+        }
+    }
 }
