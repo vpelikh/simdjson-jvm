@@ -533,16 +533,20 @@ class DomParserTest {
      * like {@link DomParser#allocate(long, long)}, so this mirrors ASSERT_ERROR with an
      * assertEquals on the returned code rather than {@code assertThrows(...).error()} (which
      * this file uses for the throwing value APIs). Upstream sweeps bad depths
-     * {@code {0, SIMDJSON_MAX_DEPTH + 1}}; the oversized leg is swept here verbatim, while
-     * explicit zero is this port's documented heal-to-default divergence pinned by
-     * DomDocumentStreamSecurityTest.zeroMaxDepthDoesNotYieldEmptyStack — see
-     * {@link #explicitZeroDepthHealsToDefaultHere()} for the legs that carry over.
+     * {@code {0, SIMDJSON_MAX_DEPTH + 1}}; both legs are swept here verbatim — an explicitly
+     * requested depth of 0 is refused by the hoisted {@code max_depth == 0} clause (widened
+     * to {@code <= 0} for signed longs) of {@link DomParser#allocate(long, long)} before any
+     * implementation is created, exactly like upstream's unconditional {@code set_max_depth()}
+     * call inside {@code create_dom_parser_implementation}. No caller expresses "unset" as
+     * zero: default construction and internal reallocation read the depth through
+     * {@link DomParser#maxDepth()}, which resolves an unset depth to DEFAULT_MAX_DEPTH just
+     * like the C++ default function parameter does.
      */
     @Test
     void failedAllocateThenParse() {
         final String json = "[1,2,3]";
         final String scalar = "1";
-        long[] badDepths = {SimdjsonConstants.SIMDJSON_MAX_DEPTH + 1};
+        long[] badDepths = {0, SimdjsonConstants.SIMDJSON_MAX_DEPTH + 1};
         for (long badDepth : badDepths) {
             try (DomParser parser = new DomParser()) {
                 // ASSERT_ERROR( parser.allocate(1024, bad_depth), CAPACITY )
@@ -601,24 +605,31 @@ class DomParserTest {
     }
 
     /**
-     * The {@code bad_depth == 0} leg of upstream's {@code failed_allocate_then_parse}, held at
-     * this port's documented divergence: explicit zero heals to {@code DEFAULT_MAX_DEPTH}
-     * instead of returning CAPACITY (DomDocumentStreamSecurityTest
-     * .zeroMaxDepthDoesNotYieldEmptyStack and VectorDomParserImplTest
-     * .allocateDefaultsDepthWhenNonPositive pin the heal, which C++ size_t callers can never
-     * request because dom::parser omits the argument via a default parameter instead). Every
-     * OTHER assertion of that upstream leg still holds and is pinned here: the parser ends up
-     * at DEFAULT_MAX_DEPTH, fully usable, and both follow-up parses succeed. Flipping the
-     * first line to ErrorCode.CAPACITY is the deferred piece once those two foreign tests are
-     * updated together with {@code DomParser.allocate}.
+     * The {@code bad_depth == 0} leg upstream sweeps inside {@code failed_allocate_then_parse}
+     * gets its own test here only for the extra post-condition: an explicitly requested zero
+     * is rejected with CAPACITY at both surfaces the C++ reaches it — the dom::parser facade
+     * and the backend setter — and neither keeps a half-configured buffer (this is where the
+     * port used to heal 0 to DEFAULT_MAX_DEPTH instead; see DomParserImpl.setMaxDepth and
+     * VectorDomParserImplTest for the single validation gate).
      */
     @Test
-    void explicitZeroDepthHealsToDefaultHere() {
+    void explicitZeroDepthIsRejected() {
         try (DomParser parser = new DomParser()) {
-            assertEquals(ErrorCode.SUCCESS, parser.allocate(1024, 0)); // upstream: CAPACITY
+            assertEquals(ErrorCode.CAPACITY, parser.allocate(1024, 0));
+            // Rejected before any allocation: fresh-parser observations, then normal use.
+            assertEquals(0, parser.capacity());
             assertEquals(SimdjsonConstants.DEFAULT_MAX_DEPTH, parser.maxDepth());
             assertEquals(3, parser.parse("[1,2,3]").getArray().size());
             assertEquals(1L, parser.parse("1").getInt64());
+        }
+        // An already-allocated parser keeps capacity and depth through the rejection,
+        // exactly like the keep-settings loop of failed_allocate_then_parse.
+        try (DomParser parser = new DomParser()) {
+            assertEquals(ErrorCode.SUCCESS, parser.allocate(1024, 16));
+            assertEquals(ErrorCode.CAPACITY, parser.allocate(1024, 0));
+            assertEquals(1024, parser.capacity());
+            assertEquals(16, parser.maxDepth());
+            assertEquals(3, parser.parse("[1,2,3]").getArray().size());
         }
     }
 

@@ -42,11 +42,32 @@ class VectorDomParserImplTest {
         assertEquals(0, parser.nStructuralIndexes());
     }
 
+    /**
+     * A non-positive requested depth must be rejected with CAPACITY at this surface too —
+     * mirroring the single validation gate of the generic {@code set_max_depth},
+     * first clause {@code max_depth == 0}; widened to {@code <= 0} because a Java long, unlike
+     * a C++ size_t, can express negatives — those used to fall through to a negative arena
+     * allocation). The port formerly healed any non-positive request to DEFAULT_MAX_DEPTH;
+     * that substitution is gone: the backend refuses the request and leaves its uninitialised
+     * fields untouched (fresh-impl marker {@code maxDepth() == 0}, not a silently substituted
+     * default), so a later valid allocate still commits both buffers.
+     */
     @Test
-    void allocateDefaultsDepthWhenNonPositive() {
+    void allocateRejectsNonPositiveDepth() {
         DomParserImpl parser = new DomParserImpl();
-        assertEquals(ErrorCode.SUCCESS, parser.allocate(128, 0));
-        assertEquals(SimdjsonConstants.DEFAULT_MAX_DEPTH, parser.maxDepth());
+        assertEquals(ErrorCode.CAPACITY, parser.allocate(128, 0));
+        // Validation precedes allocation: capacity was not committed either.
+        assertEquals(0, parser.capacity());
+        assertEquals(0, parser.maxDepth());
+        // Negatives ride the same rejection instead of reaching the arena with a
+        // negative byte size.
+        assertEquals(ErrorCode.CAPACITY, parser.allocate(128, -1));
+        assertEquals(0, parser.capacity());
+        // A valid request afterwards still works.
+        assertEquals(ErrorCode.SUCCESS, parser.allocate(128, 4));
+        assertEquals(4, parser.maxDepth());
+        assertEquals(128, parser.capacity());
+        parser.close();
     }
 
     @Test

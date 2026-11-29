@@ -85,16 +85,21 @@ class DomDocumentStreamSecurityTest {
     }
 
     /**
-     * {@code max_depth == 0} must never produce an empty stage-2 stack. Java maps a requested
-     * depth of 0 to the default before allocating, so the parser always has room and the request
-     * succeeds safely; the max depth reported back is strictly positive.
+     * {@code max_depth == 0} must never produce an empty stage-2 stack — and upstream
+     * enforces that by rejecting the request, not by silently substituting a depth:
+     * the hoisted {@code max_depth == 0} clause of {@code set_max_depth} returns CAPACITY
+     * before any allocation, so the fresh parser keeps its no-implementation state, reports
+     * DEFAULT_MAX_DEPTH through the null-implementation branch, and its next parse rebuilds
+     * at the default depth. The formerly pinned heal-to-zero was this port's divergence.
      */
     @Test
-    void zeroMaxDepthDoesNotYieldEmptyStack() {
+    void zeroMaxDepthIsRejectedNotHealed() {
         try (DomParser parser = new DomParser()) {
-            assertEquals(ErrorCode.SUCCESS, parser.allocate(64, 0));
+            assertEquals(ErrorCode.CAPACITY, parser.allocate(64, 0));
             assertTrue(parser.maxDepth() > 0);
-            // A document at the default depth must still parse.
+            // Rejected before allocation: nothing was committed, capacity stays fresh.
+            assertEquals(0, parser.capacity());
+            // A document at the default depth must still parse after the rejection.
             assertTrue(parser.parse("[1,2,[3,4]]").isArray());
         }
     }

@@ -408,17 +408,19 @@ public final class DomParser implements AutoCloseable {
      * default depth instead of reusing a half-built backend that stage 2 would crash on.
      */
     public ErrorCode allocate(long capacity, long maxDepth) {
-        // Hoisted dom_parser_implementation::set_max_depth validation (C++ clause
-        // max_depth > SIMDJSON_MAX_DEPTH; the SIZE_MAX / sizeof(open_container) clause is
-        // dominated by SIMDJSON_MAX_DEPTH here): an oversized depth must not even reach
-        // implementation creation, matching upstream errortests.cpp
-        // failed_allocate_then_parse (6698b21). The C++ `max_depth == 0` clause is
-        // deliberately absent: this port maps a requested depth of 0 to DEFAULT_MAX_DEPTH at
-        // both surfaces (pinned by DomDocumentStreamSecurityTest.zeroMaxDepthDoesNotYieldEmptyStack
-        // and VectorDomParserImplTest.allocateDefaultsDepthWhenNonPositive), so rejecting it
-        // here would regress those contracts; upstream's CAPACITY-for-explicit-zero verdict is
-        // deferred together with that test update.
-        if (maxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
+        // Hoisted dom_parser_implementation::set_max_depth validation — the full first
+        // clause of the C++ check, `max_depth == 0 || max_depth > SIMDJSON_MAX_DEPTH`
+        // (the SIZE_MAX / sizeof(open_container) clause is dominated by SIMDJSON_MAX_DEPTH
+        // here), with `== 0` widened to `<= 0` because this parameter is a signed long
+        // while C++ size_t callers cannot express negatives. An impossible depth returns
+        // CAPACITY before any allocation or implementation creation, exactly like
+        // upstream create_dom_parser_implementation calling set_max_depth unconditionally
+        // (errortests.cpp failed_allocate_then_parse). Only an explicitly requested depth
+        // reaches this check as 0 or less: unset depths arrive through maxDepth(), which
+        // reports DEFAULT_MAX_DEPTH when no implementation exists, so default-constructed
+        // parsers keep resolving an unset depth exactly as C++ does through its default
+        // function parameter.
+        if (maxDepth <= 0 || maxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
             return ErrorCode.CAPACITY;
         }
         boolean createdHere = implementation == null;

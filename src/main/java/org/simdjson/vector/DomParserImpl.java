@@ -368,8 +368,16 @@ public final class DomParserImpl implements AutoCloseable {
      * @return {@link ErrorCode#SUCCESS} if there was no error, otherwise the error code
      */
     public ErrorCode setMaxDepth(long newMaxDepth) {
-        // A depth of 0 would let stage 2 write to element zero of an empty stack (heap OOB).
-        if (newMaxDepth == 0 || newMaxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
+        // Single validation gate, port of the first clause of generic
+        // dom_parser_implementation::set_max_depth:
+        // `max_depth == 0 || max_depth > SIMDJSON_MAX_DEPTH` returns CAPACITY before any
+        // allocation (the SIZE_MAX / sizeof(open_container) clause is dominated by
+        // SIMDJSON_MAX_DEPTH here). Widen `== 0` to `<= 0`: this parameter is a signed
+        // long, so unlike a C++ size_t caller a Java one can express negatives, which
+        // would otherwise reach the arena below with a negative byte size. A depth of 0
+        // or less would also let stage 2 write to element zero of an empty stack (heap
+        // OOB), so it is refused here, at the same place upstream refuses it.
+        if (newMaxDepth <= 0 || newMaxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
             return ErrorCode.CAPACITY;
         }
         try {
@@ -395,17 +403,30 @@ public final class DomParserImpl implements AutoCloseable {
      * <p>Port of {@code dom_parser_implementation::allocate}: it only reallocates when
      * the requested {@code maxDepth} or {@code capacity} actually differs from the
      * current one, so shrinking capacity reuses existing parser buffers instead of
-     * reallocating.
+     * reallocating. A depth the single gate in {@link #setMaxDepth(long)} can never
+     * honour — non-positive, or above {@link SimdjsonConstants#SIMDJSON_MAX_DEPTH} — is
+     * rejected with {@link ErrorCode#CAPACITY} here as well, mirroring the unconditional
+     * {@code set_max_depth()} call in {@code create_dom_parser_implementation}: unlike C++, a
+     * fresh backend reports {@code maxDepth() == 0},
+     * so without this check an explicitly requested zero would equal the current depth,
+     * take the realloc shortcut around setMaxDepth, and "succeed" while leaving stage 2
+     * without its open-containers stack. The old port papered over that by silently
+     * substituting {@link SimdjsonConstants#DEFAULT_MAX_DEPTH}; upstream rejects the
+     * request instead, and so does this port.
      *
      * @param requestedCapacity the new capacity
-     * @param requestedMaxDepth the new max depth ({@link SimdjsonConstants#DEFAULT_MAX_DEPTH}
-     *        if not greater than zero)
+     * @param requestedMaxDepth the new max depth; must satisfy the {@link #setMaxDepth(long)}
+     *        bounds ({@code 1 .. SIMDJSON_MAX_DEPTH}), there is no default substitution
      * @return {@link ErrorCode#SUCCESS} if there was no error, otherwise the error code
      */
     public ErrorCode allocate(long requestedCapacity, long requestedMaxDepth) {
-        long depth = requestedMaxDepth > 0 ? requestedMaxDepth : SimdjsonConstants.DEFAULT_MAX_DEPTH;
-        if (this.maxDepth != depth) {
-            ErrorCode err = setMaxDepth(depth);
+        // Same validation as the single setMaxDepth gate, checked before the
+        // equals-current shortcut below can hide an impossible request (see javadoc).
+        if (requestedMaxDepth <= 0 || requestedMaxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
+            return ErrorCode.CAPACITY;
+        }
+        if (this.maxDepth != requestedMaxDepth) {
+            ErrorCode err = setMaxDepth(requestedMaxDepth);
             if (err != ErrorCode.SUCCESS) {
                 return err;
             }
