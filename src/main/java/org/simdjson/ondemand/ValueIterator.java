@@ -411,7 +411,12 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
                 abandonFatal(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT);
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
             }
-            if (ubyte(jsonIter.peekAt(jsonIter.endPosition())) == '}'
+            // If the last character is } *and* the first gibberish character is '}', ']' or ',',
+            // on-demand could accidentally go over: an unclosed inner container reads it as its
+            // end or as a separator (issue #1834). Checking balance is a
+            // full scan, but it only runs in this edge case where padding starts with one of them.
+            int afterEnd = ubyte(jsonIter.peekAt(jsonIter.endPosition()));
+            if ((afterEnd == '}' || afterEnd == ']' || afterEnd == ',')
                     && !jsonIter.balanced()) {
                 abandonFatal(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT);
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
@@ -477,7 +482,10 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
                 jsonIter.abandon();
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
             }
-            if (ubyte(jsonIter.peekAt(jsonIter.endPosition())) == ']'
+            // Symmetric to checkRootObject(): an unclosed inner array can accidentally read
+            // a '}', ']' or ',' in the padding as its end or separator (issue #1834).
+            int afterEnd = ubyte(jsonIter.peekAt(jsonIter.endPosition()));
+            if ((afterEnd == '}' || afterEnd == ']' || afterEnd == ',')
                     && !jsonIter.balanced()) {
                 jsonIter.abandon();
                 return ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT;
