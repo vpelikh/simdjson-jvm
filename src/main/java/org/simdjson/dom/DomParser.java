@@ -500,6 +500,10 @@ public final class DomParser implements AutoCloseable {
         if (!json.hasSufficientPadding()) {
             throw new SimdjsonError(ErrorCode.INSUFFICIENT_PADDING);
         }
+        // Mirrors parser-inl.h: a view whose padding is white space standing in
+        // for the SIMDJSON_PADDING bytes past the content must be shortened
+        // before parsing, so neither stage reads past the view's capacity.
+        json.useTrailingWhitespaceAsPadding();
         json.removeUtf8Bom();
         long size = batchSize;
         if (format == StreamFormat.COMMA_DELIMITED_ARRAY) {

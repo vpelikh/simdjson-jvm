@@ -126,6 +126,32 @@ public final class PaddedStringView {
     }
 
     /**
+     * The parser may read up to {@link SimdjsonConstants#SIMDJSON_PADDING} bytes past the
+     * end of the document. When the capacity falls short of that but the document ends
+     * with enough white space to stand in for the missing bytes (see
+     * {@link #hasSufficientPadding()}), this moves that white space out of the document
+     * and into the padding, so that {@link #padding()} is at least
+     * {@link SimdjsonConstants#SIMDJSON_PADDING}. It does nothing otherwise. Without it,
+     * the parsers would read the trailing white space as document content and then run
+     * past the end of the buffer looking for the padding they were promised.
+     *
+     * <p>Port of {@code padded_string_view::use_trailing_whitespace_as_padding()}
+     * ({@code padded_string_view.h}); like the C++ {@code remove_suffix()} it only
+     * shortens {@link #length()}, leaving {@link #capacity()} (and the still-readable
+     * white-space bytes) as padding.
+     *
+     * @return whether the document was shortened
+     */
+    public boolean useTrailingWhitespaceAsPadding() {
+        int missingPadding = SimdjsonConstants.SIMDJSON_PADDING - padding();
+        if (missingPadding <= 0 || !hasSufficientPadding()) {
+            return false;
+        }
+        length -= missingPadding; // C++ remove_suffix(SIMDJSON_PADDING - padding())
+        return true;
+    }
+
+    /**
      * Remove the UTF-8 Byte Order Mark (BOM) if it exists, advancing the view past
      * the three BOM bytes.
      *

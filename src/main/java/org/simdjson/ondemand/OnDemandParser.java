@@ -167,6 +167,10 @@ public final class OnDemandParser implements AutoCloseable {
         if (!json.hasSufficientPadding()) {
             throw new SimdjsonError(ErrorCode.INSUFFICIENT_PADDING);
         }
+        // Mirrors iterate(padded_string_view) in generic/ondemand/parser-inl.h: when the
+        // only padding this view has is trailing white space, take it out of the document
+        // so neither stage reads past the view's capacity.
+        json.useTrailingWhitespaceAsPadding();
         json.removeUtf8Bom();
         documentLen = json.length();
 
@@ -317,6 +321,9 @@ public final class OnDemandParser implements AutoCloseable {
         if (!json.hasSufficientPadding()) {
             throw new SimdjsonError(ErrorCode.INSUFFICIENT_PADDING);
         }
+        // Mirrors iterate_many(padded_string_view, ...) in generic/ondemand/parser-inl.h:
+        // white-space-as-padding must not be read as document content.
+        json.useTrailingWhitespaceAsPadding();
         json.removeUtf8Bom();
         long size = batchSize;
         if (format == StreamFormat.COMMA_DELIMITED_ARRAY) {

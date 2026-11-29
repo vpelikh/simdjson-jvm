@@ -752,4 +752,134 @@ class OnDemandDocumentStreamTest {
             }
         }
     }
+
+    /**
+     * Mirror of the C++ {@code trailing_whitespace_as_padding} / {@code check_trailing_whitespace}
+     * (tests/dom/padding_contents_tests.cpp): a padded_string_view whose only padding is white
+     * space counted as document content behaves like white-space-less garbage — the parsers may
+     * read up to SIMDJSON_PADDING bytes past the end unconditionally (numbers peek ahead, streams
+     * probe the next structural), so with no real capacity past its length they read past the end
+     * of the buffer instead of stopping cleanly at the document. A view ending in enough white
+     * space passes hasSufficientPadding(), but every entry point that takes a
+     * padded_string_view must first move that white space into the padding via
+     * useTrailingWhitespaceAsPadding(): the same result and the same error code as over an
+     * equivalent owning padded buffer, on DOM parse_many, On-Demand iterate and both backends'
+     * document streams. Also checks the trimmed-length contract: after the call the document is
+     * shortened by exactly the missing padding, which becomes the view's own padding.
+     */
+    @Test
+    void trailingWhitespaceIsPaddingNotContent() {
+        String[] shapes = {"7", "\"a\"", "[ ]", "{\"k\":\"v\"}", "null"};
+        int[] extras = {1, 8, 63, 64, 65}; // pad each shape across block boundaries
+        for (char ws : new char[]{' ', '\n'}) {
+            for (String shape : shapes) {
+                for (int extra : extras) {
+                    // Documents whose own text ends right before `extra` white-space bytes; the
+                    // whole tail stands in for the missing SIMDJSON_PADDING.
+                    String json = switch (shape) {
+                        case "7" -> "7".repeat(1 + extra);
+                        case "\"a\"" -> "\"" + "a".repeat(1 + extra) + "\"";
+                        case "[ ]" -> "[" + " ".repeat(extra) + "]";
+                        case "{\"k\":\"v\"}" -> "{\"k\":\"" + "v".repeat(1 + extra) + "\"}";
+                        default -> "null" + " ".repeat(extra);
+                    };
+                    checkTrailingWhitespace(json, ws);
+                }
+            }
+        }
+    }
+
+    /** One row of the upstream check_trailing_whitespace table, over every padded_string_view entry point. */
+    private static void checkTrailingWhitespace(String json, char ws) {
+        byte[] raw = json.getBytes(StandardCharsets.UTF_8);
+        String label = "<" + json.substring(0, Math.min(json.length(), 24)) + "> ws=" + (int) ws;
+        // The reference behaviour: an owning padded copy (real padding past the content).
+        int len = raw.length + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING;
+        byte[] buf = java.util.Arrays.copyOf(raw, len);
+        java.util.Arrays.fill(buf, raw.length, len, (byte) ws);
+        java.lang.foreign.MemorySegment segment = java.lang.foreign.MemorySegment.ofArray(buf);
+        String odIterateRef;
+        String odStreamRef;
+        String domStreamRef;
+        org.simdjson.PaddedStringView clean = new org.simdjson.PaddedStringView(segment, raw.length, len);
+        // The digest also carries sizeInBytes(): the view under test hands the parser a
+        // longer nominal input, and only the trim brings that back to the document size.
+        try (OnDemandParser parser = new OnDemandParser()) {
+            odIterateRef = renderer(() -> parser.iterate(clean).toJsonString());
+            odStreamRef = renderer(() -> {
+                StringBuilder sb = new StringBuilder();
+                OnDemandDocumentStream stream = parser.iterateMany(clean, 1 << 20,
+                        StreamFormat.WHITESPACE_DELIMITED);
+                for (OnDemandDocument doc : stream) {
+                    sb.append(doc.toJsonString());
+                }
+                return sb.append('|').append(stream.sizeInBytes()).toString();
+            });
+        }
+        try (org.simdjson.dom.DomParser parser = new org.simdjson.dom.DomParser()) {
+            domStreamRef = renderer(() -> {
+                StringBuilder sb = new StringBuilder();
+                org.simdjson.dom.DomDocumentStream stream = parser.parseMany(clean, 1 << 20,
+                        StreamFormat.WHITESPACE_DELIMITED);
+                for (org.simdjson.dom.DomElement doc : stream) {
+                    sb.append(doc.toJsonString());
+                }
+                return sb.append('|').append(stream.sizeInBytes()).toString();
+            });
+        }
+
+        // The view under test: capacity ends exactly at the content end, and the last
+        // SIMDJSON_PADDING bytes of the content are white space standing in for the
+        // missing padding (exactly what hasSufficientPadding() blesses). Every entry
+        // point gets a fresh view: they consume the borrowed view's fields.
+        java.util.function.Supplier<org.simdjson.PaddedStringView> wsView =
+                () -> new org.simdjson.PaddedStringView(segment, len, len);
+
+        // Trimmed-length contract: the white space moves from content to padding.
+        org.simdjson.PaddedStringView trim = wsView.get();
+        assertTrue(trim.hasSufficientPadding(), "hasSufficientPadding " + label);
+        assertTrue(trim.useTrailingWhitespaceAsPadding(), "useTrailingWhitespaceAsPadding " + label);
+        assertEquals(raw.length, trim.length(), "trimmed length " + label);
+        assertEquals(org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING, trim.padding(),
+                "new padding " + label);
+        // An already sufficiently padded view is left alone.
+        org.simdjson.PaddedStringView full = new org.simdjson.PaddedStringView(
+                segment, len, len + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING);
+        assertFalse(full.useTrailingWhitespaceAsPadding(), "no-op when padded " + label);
+        assertEquals(len, full.length(), "length kept " + label);
+
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(odIterateRef, renderer(() -> parser.iterate(wsView.get()).toJsonString()),
+                    "OD iterate " + label);
+            assertEquals(odStreamRef, renderer(() -> {
+                StringBuilder sb = new StringBuilder();
+                OnDemandDocumentStream stream = parser.iterateMany(wsView.get(), 1 << 20,
+                        StreamFormat.WHITESPACE_DELIMITED);
+                for (OnDemandDocument doc : stream) {
+                    sb.append(doc.toJsonString());
+                }
+                return sb.append('|').append(stream.sizeInBytes()).toString();
+            }), "OD iterateMany " + label);
+        }
+        try (org.simdjson.dom.DomParser parser = new org.simdjson.dom.DomParser()) {
+            assertEquals(domStreamRef, renderer(() -> {
+                StringBuilder sb = new StringBuilder();
+                org.simdjson.dom.DomDocumentStream stream = parser.parseMany(wsView.get(), 1 << 20,
+                        StreamFormat.WHITESPACE_DELIMITED);
+                for (org.simdjson.dom.DomElement doc : stream) {
+                    sb.append(doc.toJsonString());
+                }
+                return sb.append('|').append(stream.sizeInBytes()).toString();
+            }), "DOM parseMany " + label);
+        }
+    }
+
+    /** Runs a parse body, returning its rendering or the failure as an error code. */
+    private static String renderer(java.util.function.Supplier<String> body) {
+        try {
+            return body.get();
+        } catch (SimdjsonError e) {
+            return "!" + e.error();
+        }
+    }
 }
