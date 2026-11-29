@@ -86,4 +86,36 @@ class RawJsonStringTest {
         assertFalse(raw(content).unsafeIsEqual(target.getBytes(StandardCharsets.UTF_8)),
                 () -> "expected NOT equal for content=<" + content + "> target=<" + target + ">");
     }
+
+    // Mirrors upstream simdjson#2971 (key_ending_in_backslash) at the
+    // raw_json_string::unsafe_is_equal level: a target ending with an unpaired backslash must
+    // not match a key that continues past an escaped quote; that quote does not end the string.
+
+    /** {@code n} backslashes, spelled without stacking escape pairs. */
+    private static String slashes(int n) {
+        return "\\".repeat(n);
+    }
+
+    @Test
+    void rejectsTargetEndingInUnpairedBackslash() {
+        // Stored keys of {"\"admin":true,"\\":1}: the escaped-quote key has a quote right
+        // behind the leading backslash, exactly where a one-backslash target "terminates".
+        assertFalseProbe(slashes(1) + "\"admin", slashes(1));
+        // The doubled key still matches its two-byte target (even run of backslashes).
+        assertTrueProbe(slashes(2), slashes(2));
+        assertFalseProbe(slashes(2), slashes(1));
+        // Longer shapes on the same principle: odd trailing runs are rejected even when the
+        // bytes line up (mirrors unsafe_is_equal("\\\\\\") in upstream's loop), while an even
+        // run inside the key is untouched.
+        assertFalseProbe("x" + slashes(3), "x" + slashes(3)); // odd: the last \ escapes the terminator
+        assertTrueProbe("y" + slashes(2) + "z", "y" + slashes(2) + "z"); // even run: still matches
+    }
+
+    @Test
+    void stringOverloadRejectsUnpairedTrailingBackslashToo() {
+        // Both public comparison entry points share the guard.
+        assertFalse(raw(slashes(1) + "\"admin").unsafeIsEqual(slashes(1)));
+        assertTrue(raw(slashes(2)).unsafeIsEqual(slashes(2)));
+        assertFalse(raw("x" + slashes(3)).unsafeIsEqual("x" + slashes(3)));
+    }
 }

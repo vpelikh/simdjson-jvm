@@ -74,11 +74,32 @@ public final class RawJsonString {
     }
 
     /**
+     * Whether {@code target} ends with an odd number of backslashes. The last one then escapes
+     * the quote that follows the matching bytes in the raw string, so that quote does not end
+     * the string, and no key can match such a target.
+     *
+     * <p>Port of the C++ {@code raw_json_string::ends_with_unpaired_backslash}
+     * ({@code generic/ondemand/raw_json_string-inl.h}).
+     *
+     * @param target the bytes to inspect
+     * @return whether the trailing run of backslashes has odd length
+     */
+    private static boolean endsWithUnpairedBackslash(byte[] target) {
+        int count = 0;
+        while (count < target.length && target[target.length - 1 - count] == '\\') {
+            count++;
+        }
+        return (count & 1) == 1;
+    }
+
+    /**
      * Compare this instance byte-by-byte (no escaping) with {@code target}, returning
      * {@code true} if they are equal on the first {@code target.length()} bytes and this
      * instance has a quote at index {@code target.length()}. Never reads more than
      * {@code length + 1} bytes of this string, and returns {@code false} if it is shorter
-     * than {@code target}.
+     * than {@code target}. A target ending with an unpaired backslash never matches: its last
+     * backslash would escape the very quote that terminates the stored key (see
+     * {@code {"\"admin":...}}), so that quote does not end the string.
      *
      * @param target the bytes to compare
      * @return whether they are equal
@@ -104,7 +125,10 @@ public final class RawJsonString {
                 return false;
             }
         }
-        return true;
+                // Mirrors C++ raw_json_string::unsafe_is_equal: the byte-compare passed, so the quote at
+        // index len would end the key — unless an odd trailing backslash run in the target makes
+        // that quote escaped, in which case the key continues past it and cannot be equal.
+        return !endsWithUnpairedBackslash(target);
     }
 
     /**

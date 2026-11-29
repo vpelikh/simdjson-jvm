@@ -646,6 +646,57 @@ class OnDemandParserTest {
     }
 
     /**
+     * Mirrors upstream {@code key_string_tests::key_ending_in_backslash}: a needle whose last
+     * byte is an unpaired backslash must not match a key that continues past an escaped
+     * quote — that quote does not end the key.
+     */
+    @Test
+    void keyEndingInBackslashDoesNotMatchEscapedQuoteKey() {
+        // Raw JSON {"\"admin":true,"\\":1}: the first key is quote-admin (escaped opening
+        // quote), the second is a single-backslash key spelled "\\" raw.
+        String json = "{\"\\\"admin\":true,\"\\\\\":1}";
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc0 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc0.findField("\\")).error());
+            OnDemandDocument doc1 = parser.iterate(json);
+            assertEquals(1L, doc1.findFieldUnordered("\\\\").getInt64());
+            OnDemandDocument doc2 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc2.atKey("\\")).error());
+            OnDemandDocument doc3 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc3.atPointer("/\\")).error());
+            // Direct helper cross-check over the object's fields, mirroring upstream's loop:
+            // the lone-backslash needle matches neither raw key (byte-array and String forms),
+            // and only the doubled-backslash needle equals the escaped-backslash key.
+            OnDemandDocument doc4 = parser.iterate(json);
+            int sawEscapedQuoteKey = 0;
+            int sawBackslashKey = 0;
+            for (OnDemandField f : doc4.getObject()) {
+                RawJsonString key = f.key();
+                assertFalse(key.unsafeIsEqual("\\".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        () -> "lone backslash needle matched <" + key + ">");
+                assertFalse(key.unsafeIsEqual("\\"),
+                        () -> "lone backslash needle matched <" + key + "> (String form)");
+                boolean doubled = key.unsafeIsEqual("\\\\");
+                assertEquals(doubled,
+                        key.unsafeIsEqual("\\\\".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        () -> "String and byte-array comparisons disagree for <" + key + ">");
+                if (doubled) {
+                    assertEquals(1L, f.value().getInt64());
+                    sawBackslashKey++;
+                } else {
+                    assertTrue(f.value().getBool());
+                    sawEscapedQuoteKey++;
+                }
+            }
+            assertEquals(1, sawEscapedQuoteKey);
+            assertEquals(1, sawBackslashKey);
+        }
+    }
+
+    /**
      * Cross-validates the on-demand and DOM APIs (issue #10 testing list): both produce the
      * same values for the same JSON.
      */
