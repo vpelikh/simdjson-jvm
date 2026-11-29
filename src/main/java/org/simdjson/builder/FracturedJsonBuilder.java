@@ -165,14 +165,19 @@ public final class FracturedJsonBuilder {
 
         for (DomElement elem : arr) {
             ElementMetrics childMetrics = metrics.childAt(childIdx);
+            boolean isLast = (childIdx + 1 == metrics.childCount);
 
             if (!first) {
                 format.comma();
                 format.trackLineLength(1);
 
-                // Check if we should break to new line
+                // Check if we should break to new line. Staying on this line also
+                // takes the padding space before the item and the comma after it.
+                long upcomingLength = childMetrics.estimatedInlineLen
+                        + (options.isCommaPadding() ? 1 : 0)
+                        + (isLast ? 0 : 1);
                 if (prevItemWasExpanded
-                        || format.shouldBreakLine(childMetrics.estimatedInlineLen)) {
+                        || format.shouldBreakLine(upcomingLength)) {
                     format.printNewline();
                     format.printIndents(depth + 1);
                 } else if (options.isCommaPadding()) {
@@ -181,7 +186,6 @@ public final class FracturedJsonBuilder {
             }
             first = false;
 
-            boolean isLast = (childIdx + 1 == metrics.childCount);
             LayoutMode itemLayout =
                     JsonStructureAnalyzer.decideLayout(childMetrics, depth + 1, options, !isLast);
             boolean itemFits = itemLayout == LayoutMode.SINGLE_LINE;

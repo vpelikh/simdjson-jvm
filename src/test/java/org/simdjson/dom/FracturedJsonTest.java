@@ -673,6 +673,54 @@ class FracturedJsonTest {
                 FracturedJson.fracturedJson(parse(json), opts));
     }
 
+    // A compact multiline row of mixed (non-uniform) items must count the padding
+    // space before an item and the comma after it when deciding whether the item
+    // still fits on the current line; checking only the item's own width let rows
+    // run up to two characters past max_total_line_length.
+    // Mirrors C++ compact_multiline_mixed_row_counts_separators_test.
+    @Test
+    void compactMultilineMixedRowCountsSeparators() {
+        String json = "[true,\"abc\",12345,false,\"de\",null,678]";
+
+        // "    true, \"abc\", 12345," is 23 wide; " false," would make it 30.
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(29);
+        String formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "[\n"
+                        + "    true, \"abc\", 12345,\n"
+                        + "    false, \"de\", null, 678\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+
+        // "    false, \"de\", null," is 22 wide; " 678" (the last item, so no
+        // comma) would make it 26.
+        opts.setMaxTotalLineLength(25);
+        formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "[\n"
+                        + "    true, \"abc\", 12345,\n"
+                        + "    false, \"de\", null,\n"
+                        + "    678\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+
+        // Without comma padding only the trailing comma is added:
+        // "    true,\"abc\",12345," is 21 wide; "false," would make it 27.
+        opts.setCommaPadding(false);
+        opts.setMaxTotalLineLength(26);
+        formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "[\n"
+                        + "    true,\"abc\",12345,\n"
+                        + "    false,\"de\",null,678\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+    }
+
     @Test
     void compactMultilineBreaksAfterExpandedItem() {
         String big = "0".repeat(40);
