@@ -95,7 +95,13 @@ final class TokenIterator {
      * @return the length, including any trailing whitespace
      */
     long peekLength(int pos) {
-        return (peekIndex(pos + 1) & 0xFFFFFFFFL) - (peekIndex(pos) & 0xFFFFFFFFL);
+        // In the last batch of a document_stream, the index past the end of the structural
+        // indexes holds the start of the truncated bytes (see truncatedBytes()), which can come
+        // before the end of the input: a token at the end is then empty, and its length must
+        // not wrap around to a huge unsigned value.
+        long v0 = peekIndex(pos) & 0xFFFFFFFFL;
+        long v1 = peekIndex(pos + 1) & 0xFFFFFFFFL;
+        return v1 > v0 ? v1 - v0 : 0;
     }
 
     /**

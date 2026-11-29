@@ -447,6 +447,73 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code raw_json_token_in_truncated_last_document}
+     * (ondemand_document_stream_tests.cpp): in the last batch of a stream, stage 1 stores the
+     * end of the input at the end of the structural indexes and the start of the truncated
+     * bytes (for truncated_bytes()) after it. The value after the ':' of an incomplete last
+     * document then sits at the very end of the indexes, and its token length (next index minus
+     * its own) used to wrap around to ~4 GB, so rawJsonToken()/toJsonString() read past the
+     * input. The token at the end is simply empty.
+     */
+    @Test
+    void rawJsonTokenInTruncatedLastDocument() {
+        Object[][] cases = {
+            {StreamFormat.WHITESPACE_DELIMITED, "},{\"\":\""},
+            {StreamFormat.NEWLINE_DELIMITED, "},{\"\":\""},
+            {StreamFormat.COMMA_DELIMITED, "},{\"\":\""},
+            {StreamFormat.JSON_SEQUENCE, "},{\"\":\""},
+            {StreamFormat.WHITESPACE_DELIMITED, "{\"a\":1}},{\"b\":"},
+            {StreamFormat.JSON_SEQUENCE, "\u001e}\u001e{\"\":\""},
+        };
+        for (Object[] c : cases) {
+            byte[] json = ((String) c[1]).getBytes(StandardCharsets.UTF_8);
+            try (OnDemandParser parser = new OnDemandParser()) {
+                OnDemandDocumentStream stream =
+                        parser.iterateMany(json, 1_000_000L, (StreamFormat) c[0]);
+                boolean valueAtEnd = false;
+                java.util.Iterator<OnDemandDocument> it = stream.iterator();
+                int steps = 0;
+                while (steps++ < 64 && it.hasNext()) {
+                    OnDemandDocument doc = it.next();
+                    // Read the first value of each document: in the last, incomplete document
+                    // that value sits after ':' at the very end of the structural indexes. Its
+                    // raw token must stay within the input (a wrap-around length would throw
+                    // while copying bytes out of the buffer).
+                    try {
+                        OnDemandObject obj = doc.getObject();
+                        java.util.Iterator<OnDemandField> fields = obj.iterator();
+                        if (fields.hasNext()) {
+                            OnDemandValue v = fields.next().value();
+                            String token = v.rawJsonToken();
+                            // An empty raw token can only come from a token starting at the end
+                            // of the input for these pinned cases.
+                            if (token.isEmpty()) {
+                                valueAtEnd = true;
+                            }
+                        }
+                    } catch (SimdjsonError expected) {
+                        // Non-object documents and fatal walks move on, as in upstream.
+                    } catch (java.util.NoSuchElementException expected) {
+                        // Failed field iteration ends the object (fatal walk recorded).
+                    }
+                    // Read each document to its end, as an application logging it would: the
+                    // stream then goes on to the incomplete last document.
+                    doc.rewind();
+                    try {
+                        doc.toJsonString();
+                    } catch (SimdjsonError expected) {
+                        // Whole-document read failures (truncated last document) tolerated.
+                    }
+                    if (!doc.isAlive()) {
+                        break;
+                    }
+                }
+                assertTrue(valueAtEnd, "input: " + c[1] + " (" + c[0] + ")");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test
