@@ -123,6 +123,70 @@ class OnDemandNarrowNumberTest {
         }
     }
 
+    // ---------------------------------------------------------------- long exponents
+    //
+    // Port of check_long_exponent / long_exponents from upstream
+    // tests/ondemand/ondemand_number_tests.cpp, which accept exponents of more than 19
+    // digits. A decimal exponent written with 20 or more digits is valid JSON and
+    // previously made parse_double reject it; such numbers now go to the correctly-rounded
+    // from_chars fallback (mirrored on the JVM by getFloat() == (float) getDouble(), so the
+    // same widened path covers all four C++ entry points). Only values that would be infinite
+    // remain a NUMBER_ERROR.
+
+    /** Checks one number through every double/float getter form, root and array element. */
+    private static void checkLongExponent(OnDemandParser parser, String number, double expected) {
+        float asFloat = (float) expected;
+        // The two-argument assertEquals compares bit patterns, which also pins the sign of
+        // zero exactly like upstream's std::signbit assertions.
+        assertEquals(expected, parser.iterate(number).getDouble(), "root getDouble: " + number);
+        assertEquals(asFloat, parser.iterate(number).getFloat(), "root getFloat: " + number);
+        assertEquals(expected, parser.iterate("[" + number + "]").getArray().at(0).getDouble(),
+                "array getDouble: " + number);
+        assertEquals(asFloat, parser.iterate("[" + number + "]").getArray().at(0).getFloat(),
+                "array getFloat: " + number);
+        assertEquals(expected, parser.iterate("\"" + number + "\"").getDoubleInString(),
+                "in-string getDoubleInString: " + number);
+        assertEquals(asFloat, parser.iterate("\"" + number + "\"").getFloatInString(),
+                "in-string getFloatInString: " + number);
+        assertEquals(expected,
+                parser.iterate("[\"" + number + "\"]").getArray().at(0).getDoubleInString(),
+                "array element getDoubleInString: " + number);
+        assertEquals(asFloat,
+                parser.iterate("[\"" + number + "\"]").getArray().at(0).getFloatInString(),
+                "array element getFloatInString: " + number);
+    }
+
+    /** Every getter form must still reject an oversized-exponent value that is infinite. */
+    private static void assertLongExponentRejected(OnDemandParser parser, String number) {
+        assertError(ErrorCode.NUMBER_ERROR, () -> parser.iterate(number).getDouble());
+        assertError(ErrorCode.NUMBER_ERROR, () -> parser.iterate(number).getFloat());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("[" + number + "]").getArray().at(0).getDouble());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("[" + number + "]").getArray().at(0).getFloat());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("\"" + number + "\"").getDoubleInString());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("\"" + number + "\"").getFloatInString());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("[\"" + number + "\"]").getArray().at(0).getDoubleInString());
+        assertError(ErrorCode.NUMBER_ERROR,
+                () -> parser.iterate("[\"" + number + "\"]").getArray().at(0).getFloatInString());
+    }
+
+    @Test
+    void longExponentsAreAcceptedByDoubleAndFloatGetters() {
+        try (OnDemandParser parser = new OnDemandParser()) {
+            checkLongExponent(parser, "1e000000000000000000001", 10.0);
+            checkLongExponent(parser, "5E-0000000000000000000001", 0.5);
+            checkLongExponent(parser, "0e9999999999999999999999999999", 0.0);
+            checkLongExponent(parser, "-0e+99999999999999999999", -0.0);
+            checkLongExponent(parser, "1.5e-99999999999999999999", 0.0);
+            // Still infinite, hence an error.
+            assertLongExponentRejected(parser, "1e99999999999999999999");
+        }
+    }
+
     @Test
     void narrowGettersViaDeserializerReflection() {
         try (OnDemandParser parser = new OnDemandParser()) {

@@ -718,9 +718,14 @@ public final class NumberParsing {
                 exp = 10 * exp + digit;
                 p++;
             }
-            if (p - startExp == 0 || p - startExp > 19) {
+            // If there were no digits, it's an error.
+            if (p - startExp == 0) {
                 throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
             }
+            // 20+ exp digits (e.g., 0e9999999999999999999999) are valid, but exp may have
+            // wrapped around: leave such numbers to the fallback parser, which handles any
+            // exponent length (same treatment as C++ numberparsing.h parse_double).
+            overflow = overflow || p - startExp > 19;
             exponent += expNeg ? -exp : exp;
         }
 
@@ -810,9 +815,14 @@ public final class NumberParsing {
                 exp = 10 * exp + digit;
                 p++;
             }
-            if (p - startExp == 0 || p - startExp > 19) {
+            // If there were no digits, it's an error.
+            if (p - startExp == 0) {
                 throw new SimdjsonError(ErrorCode.NUMBER_ERROR);
             }
+            // 20+ exp digits (e.g., 0e9999999999999999999999) are valid, but exp may have
+            // wrapped around: leave such numbers to the fallback parser, which handles any
+            // exponent length (same treatment as C++ numberparsing.h parse_double).
+            overflow = overflow || p - startExp > 19;
             exponent += expNeg ? -exp : exp;
         }
 
