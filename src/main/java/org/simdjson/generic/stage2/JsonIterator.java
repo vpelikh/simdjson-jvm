@@ -36,6 +36,21 @@ public final class JsonIterator {
     private final boolean unpadded;
 
     /**
+     * Offset returned instead of a structural index past the end of a bounded batch. Reading its
+     * byte yields 0 — no delimiter, no closer, no quote — so the walk fails closed with a
+     * TAPE_ERROR. Mirrors the C++ {@code streaming_eof_sentinel} used by the bounded
+     * {@code json_iterator::peek}/{@code advance} templates.
+     */
+    private static final long BATCH_END_OFFSET = -1L;
+
+    /**
+     * Whether this walk must stop consuming structural indexes at the end of the batch (set once
+     * per walk in {@link #beginWalk}, mirroring {@code dom_parser_implementation::_bounded_batch}
+     * and the {@code stage2_next_function} selection of {@code document_stream::load_stage2}).
+     */
+    private boolean boundedBatch;
+
+    /**
      * The structural-indexes segment, cached from {@code domParser.structuralIndexes()}. It is read
      * on every {@link #advance()}/{@link #peek()} (i.e. per token), so caching the reference avoids
      * walking the {@code domParser} field chain each time.
@@ -110,6 +125,9 @@ public final class JsonIterator {
 
     /** The byte offset of the current token (peek the next token without advancing). */
     public long peek() {
+        if (boundedBatch && nextStructuralByteOffset / 4 >= domParser.nStructuralIndexes()) {
+            return BATCH_END_OFFSET; // bounded batch: the sentinel and stale slots are off-limits
+        }
         int idx = currentStructuralIndex();
         if (unpadded && idx >= domParser.len()) {
             return 0; // unpadded EOF sentinel
@@ -128,6 +146,9 @@ public final class JsonIterator {
 
     /** The byte offset of the current token, advancing to the next. */
     public long advance() {
+        if (boundedBatch && nextStructuralByteOffset / 4 >= domParser.nStructuralIndexes()) {
+            return BATCH_END_OFFSET; // bounded batch: do not consume or dereference past it
+        }
         int idx = currentStructuralIndex();
         nextStructuralByteOffset += 4;
         if (unpadded && idx >= domParser.len()) {
@@ -165,6 +186,7 @@ public final class JsonIterator {
      * @return the outcome
      */
     public ErrorCode walkDocument(TapeBuilder builder, boolean streaming) {
+        beginWalk(streaming);
         if (FLAT_WALK) {
             return walkDocumentFlat(builder, streaming);
         }
@@ -348,6 +370,9 @@ public final class JsonIterator {
                     }
                     long value = advance();
                     int cv = byteAt(value);
+                    if (value == BATCH_END_OFFSET) {
+                        return ErrorCode.TAPE_ERROR; // bounded batch exhausted mid-value
+                    }
                     switch (cv) {
                         case '{':
                             if (byteAt(peek()) == '}') {
@@ -443,6 +468,9 @@ public final class JsonIterator {
                 case S_ARRAY_VALUE: {
                     long value = advance();
                     int cv = byteAt(value);
+                    if (value == BATCH_END_OFFSET) {
+                        return ErrorCode.TAPE_ERROR; // bounded batch exhausted mid-value
+                    }
                     switch (cv) {
                         case '{':
                             if (byteAt(peek()) == '}') {
@@ -540,6 +568,11 @@ public final class JsonIterator {
             }
             long value = advance();
             int cv = byteAt(value);
+            if (value == BATCH_END_OFFSET) {
+                // A bounded batch ran out of structures while the document still expects a
+                // value: fail closed like the C++ bounded walk does on its eof sentinel.
+                return ErrorCode.TAPE_ERROR;
+            }
             ErrorCode nested;
             switch (cv) {
                 case '{':
@@ -616,6 +649,11 @@ public final class JsonIterator {
         while (true) {
             long value = advance();
             int cv = byteAt(value);
+            if (value == BATCH_END_OFFSET) {
+                // A bounded batch ran out of structures while the document still expects a
+                // value: fail closed like the C++ bounded walk does on its eof sentinel.
+                return ErrorCode.TAPE_ERROR;
+            }
             ErrorCode nested;
             switch (cv) {
                 case '{':
@@ -691,6 +729,54 @@ public final class JsonIterator {
     }
 
     private int byteAt(long off) {
+        if (off == BATCH_END_OFFSET) {
+            // The bounded-batch sentinel: behave like the C++ static zero byte its peek() hands
+            // out — it matches no delimiter, closer, quote or digit, so every comparison that
+            // consumes it fails closed.
+            return 0;
+        }
         return buf.get(ValueLayout.JAVA_BYTE, off) & 0xff;
+    }
+
+    /**
+     * Prepare per-walk state. {@code streaming} walks come from {@code parse_many} batches whose
+     * structural-index array ends with a sentinel slot past the batch; when the byte that
+     * sentinel points at could be mistaken for a document terminator ({@code ,}, {@code :},
+     * {@code ]}, {@code }}) — or the last real structural sits where a value belongs
+     * ({@code ,}, {@code :}, {@code [}, {@code &#123;}) — an invalid tail such as {@code [2}
+     * before a cut {@code [[} would otherwise be accepted and the walk continue into stale
+     * indexes. Mirror of the C++ {@code set_bounded_batch} + {@code stage2_next_function} pair;
+     * instead of picking a second entry point once per batch we
+     * re-derive the same decision per streaming walk, which is equivalent because stage 1 leaves
+     * the batch's index bookkeeping untouched between documents.
+     */
+    private void beginWalk(boolean streaming) {
+        boundedBatch = streaming && batchSentinelIsRisky();
+    }
+
+    /** Whether the current batch's sentinel or final structural sits on a risky byte. */
+    private boolean batchSentinelIsRisky() {
+        int n = domParser.nStructuralIndexes();
+        if (n <= 0) {
+            return false;
+        }
+        long endSlot = (long) n * 4;
+        if (endSlot > structuralIndexes().byteSize()) {
+            return false; // cannot read the sentinel: bound conservatively? keep unchecked
+        }
+        int sentinel = structuralIndexes().get(INT, endSlot);
+        int last = structuralIndexes().get(INT, endSlot - 4);
+        switch (buf.get(ValueLayout.JAVA_BYTE, (long) sentinel)) {
+            case ',': case ':': case ']': case '}':
+                return true;
+            default:
+                break;
+        }
+        switch (buf.get(ValueLayout.JAVA_BYTE, (long) last)) {
+            case ',': case ':': case '[': case '{':
+                return true;
+            default:
+                return false;
+        }
     }
 }
