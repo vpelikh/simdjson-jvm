@@ -682,6 +682,14 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
     /**
      * Copy up to {@code n} bytes of the value starting at {@code start}, padding with spaces.
      *
+     * <p>Trailing stream separators are dropped from the span first (mirrors C++
+     * {@code json_iterator::copy_to_buffer} as fixed by simdjson commit 18c03bc):
+     * {@code peek_root_length()} stops at the next structural index, but stage 1 omits the comma
+     * or RS (0x1E) that separates stream documents, so that byte and the whitespace around it
+     * remain inside the span — an RS sitting on the digits would also not be a valid number
+     * finisher. Only these real separators are trimmed; quotes and other characters stay part of
+     * the token (the {@code *_in_string} root buffers are sized for the enclosing quotes).
+     *
      * <p>The C++ callers declare the buffer as {@code uint8_t tmpbuf[N+1]} where the extra byte
      * carries the NUL terminator; number parsing additionally reads ahead in 8-byte blocks
      * ({@code is_made_of_eight_digits_fast}) and 4-byte blocks, so the returned array must have
@@ -690,6 +698,15 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
      * so parsing observes the same terminator the C++ buffer provides.
      */
     byte[] copyToBuffer(long start, long maxLen, int n) {
+        // This function is not expected to be called in performance-sensitive settings.
+        while (maxLen > 0) {
+            int last = Byte.toUnsignedInt(jsonIter.buf().get(BYTE, start + maxLen - 1));
+            if (last != ' ' && last != '\t' && last != '\n' && last != '\r'
+                    && last != ',' && last != 0x1e) {
+                break;
+            }
+            maxLen--;
+        }
         if (n < maxLen || n == 0) {
             return null;
         }

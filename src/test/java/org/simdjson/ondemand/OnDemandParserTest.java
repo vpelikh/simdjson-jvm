@@ -696,6 +696,99 @@ class OnDemandParserTest {
         }
     }
 
+    // ------------------------------------------------------------------ root number scratch spans
+    //
+    // Mirrors upstream root_number_trailing_whitespace / root_number_stream_delimiters from
+    // tests/ondemand/ondemand_number_tests.cpp: peek_root_length measures up to the next
+    // structural index, but stage 1 drops the stream separators (comma, RS) between
+    // documents — so those bytes and the whitespace around them must be trimmed off the
+    // tail by copy_to_buffer instead of overflowing the fixed-size root scratch buffer.
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static List<Long> intDocs(OnDemandParser parser, String json,
+                                      org.simdjson.StreamFormat format) {
+        byte[] b = utf8(json);
+        List<Long> out = new ArrayList<>();
+        for (OnDemandDocument d : parser.iterateMany(b, b.length, format)) {
+            out.add(d.getInt64());
+        }
+        return out;
+    }
+
+    @Test
+    void rootNumbersTolerateTrailingWhitespace() {
+        String spaces = " ".repeat(2000);
+        String json = "-42" + spaces;
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(-42L, parser.iterate(json).getInt64());
+            assertEquals(-42.0, parser.iterate(json).getDouble(), 0.0);
+            assertTrue(parser.iterate(json).isInteger());
+            assertEquals(NumberType.SIGNED_INTEGER, parser.iterate(json).getNumberType());
+            assertEquals(-42L, parser.iterate(json).getNumber().getInt64());
+            // The quoted form keeps its quotes inside the span: only the trailing white space
+            // beyond the closing quote is trimmed.
+            assertEquals(42L, parser.iterate("\"42\"" + spaces).getUint64InString());
+            // White space between two documents of a stream counts the same way.
+            List<Long> got = new ArrayList<>();
+            for (OnDemandDocument d : parser.iterateMany("1" + spaces + "2")) {
+                got.add(d.getInt64());
+            }
+            assertEquals(List.of(1L, 2L), got);
+        }
+    }
+
+    @Test
+    void rootNumbersSurviveStreamDelimiters() {
+        String gap = " ".repeat(30);
+        String longGap = " ".repeat(2000);
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(List.of(1L, 2L), intDocs(parser, "1" + gap + ",2",
+                    org.simdjson.StreamFormat.COMMA_DELIMITED));
+            assertEquals(List.of(1L, 2L), intDocs(parser, "1,2",
+                    org.simdjson.StreamFormat.COMMA_DELIMITED));
+
+            List<Double> doubles = new ArrayList<>();
+            byte[] commaDouble = utf8("-42" + longGap + ",-1");
+            for (OnDemandDocument d : parser.iterateMany(commaDouble, commaDouble.length,
+                    org.simdjson.StreamFormat.COMMA_DELIMITED)) {
+                doubles.add(d.getDouble());
+            }
+            assertEquals(List.of(-42.0, -1.0), doubles);
+
+            // The closing quote of a number-in-string still needs room in the scratch buffer:
+            // <quote>20 digits<quote> is 22 characters, exactly the widened unsigned capacity.
+            byte[] commaQuoted = utf8("\"18446744073709551615\",1");
+            int seen = 0;
+            for (OnDemandDocument d : parser.iterateMany(commaQuoted, commaQuoted.length,
+                    org.simdjson.StreamFormat.COMMA_DELIMITED)) {
+                if (seen++ == 0) {
+                    assertEquals(Long.parseUnsignedLong("18446744073709551615"),
+                            d.getUint64InString());
+                } else {
+                    assertEquals(1L, d.getInt64());
+                }
+            }
+            assertEquals(2, seen);
+
+            // RFC 7464 records: the dropped RS sits inside the scratch span, and an RS glued to
+            // the digits is not a valid number finisher once the white space trims to capacity.
+            assertEquals(List.of(1L, 2L), intDocs(parser, "\u001e1" + gap + "\u001e2",
+                    org.simdjson.StreamFormat.JSON_SEQUENCE));
+            assertEquals(List.of(1L, 2L), intDocs(parser, "\u001e1\u001e" + gap + "2",
+                    org.simdjson.StreamFormat.JSON_SEQUENCE));
+            List<Double> seqDoubles = new ArrayList<>();
+            byte[] seqDouble = utf8("\u001e-1.5\u001e" + gap + "2");
+            for (OnDemandDocument d : parser.iterateMany(seqDouble, seqDouble.length,
+                    org.simdjson.StreamFormat.JSON_SEQUENCE)) {
+                seqDoubles.add(d.getDouble());
+            }
+            assertEquals(List.of(-1.5, 2.0), seqDoubles);
+        }
+    }
+
     /**
      * Cross-validates the on-demand and DOM APIs (issue #10 testing list): both produce the
      * same values for the same JSON.
