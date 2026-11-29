@@ -179,6 +179,10 @@ public final class JsonStructureAnalyzer {
             case DOUBLE:
                 metrics.estimatedInlineLen = estimateNumberLength(elem.getDouble());
                 break;
+            case BIGINT:
+                // Big integer stored as a raw token: its digits render verbatim.
+                metrics.estimatedInlineLen = elem.getBigint().length();
+                break;
             case BOOL:
                 metrics.estimatedInlineLen = elem.getBool() ? 4 : 5; // "true" or "false"
                 break;
@@ -416,7 +420,7 @@ public final class JsonStructureAnalyzer {
         return switch (type) {
             case OBJECT -> TableColumnType.OBJECT;
             case ARRAY -> TableColumnType.ARRAY;
-            case INT64, UINT64, DOUBLE -> TableColumnType.NUMBER;
+            case INT64, UINT64, DOUBLE, BIGINT -> TableColumnType.NUMBER;
             case NULL_VALUE -> TableColumnType.UNKNOWN;
             default -> TableColumnType.SIMPLE; // string, bool
         };

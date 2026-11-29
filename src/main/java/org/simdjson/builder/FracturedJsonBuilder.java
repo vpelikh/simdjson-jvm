@@ -667,6 +667,9 @@ public final class FracturedJsonBuilder {
             case INT64 -> format.number(elem.getInt64());
             case UINT64 -> format.numberUnsigned(elem.getUint64());
             case DOUBLE -> format.number(elem.getDouble());
+            case BIGINT ->
+                // Big integer stored as a string: output the raw digits (no quotes).
+                format.chars(elem.getBigint());
             case BOOL -> {
                 if (elem.getBool()) {
                     format.trueAtom();

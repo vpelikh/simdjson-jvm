@@ -603,6 +603,44 @@ class FracturedJsonTest {
         assertSameContent(json, formatted);
     }
 
+    // With numberAsString(true), integers that do not fit in 64 bits are kept as
+    // BIGINT elements. The analyzer measured them as zero-length scalars and the
+    // scalar writer dropped them entirely, producing invalid JSON such as [1, , 2]
+    // and unaligned table columns. They must be written as their raw digits and
+    // measured and aligned like any other number.
+    // Mirrors C++ bigint_test.
+    @Test
+    void bigIntegersAreWrittenNotDropped() {
+        parser.numberAsString(true);
+
+        String array = "[1,123456789012345678901234567890,-98765432109876543210]";
+        String formattedArray = FracturedJson.fracturedJson(parse(array));
+        assertEquals("[1, 123456789012345678901234567890, -98765432109876543210]", formattedArray);
+        assertSameContent(array, formattedArray);
+
+        String object = "{\"id\":123456789012345678901234567890,\"n\":1}";
+        String formattedObject = FracturedJson.fracturedJson(parse(object));
+        assertEquals("{\"id\": 123456789012345678901234567890, \"n\": 1}", formattedObject);
+        assertSameContent(object, formattedObject);
+
+        String root = "123456789012345678901234567890";
+        assertEquals(root, FracturedJson.fracturedJson(parse(root)));
+
+        // A big integer is a number: it is measured and aligned like one.
+        String table = "[{\"a\":1,\"b\":\"x\"},{\"a\":123456789012345678901234567890,\"b\":\"y\"}]";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(60);
+        opts.setNumberAlignment(NumberListAlignment.RIGHT);
+        String formattedTable = FracturedJson.fracturedJson(parse(table), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\":                              1, \"b\": \"x\"},\n"
+                        + "    {\"a\": 123456789012345678901234567890, \"b\": \"y\"}\n"
+                        + "]",
+                formattedTable);
+        assertSameContent(table, formattedTable);
+    }
+
     @Test
     void alwaysExpandDepth() {
         FracturedJsonOptions root = new FracturedJsonOptions();
