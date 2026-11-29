@@ -196,9 +196,20 @@ public final class FracturedFormatter {
         chars(Long.toUnsignedString(x));
     }
 
-    /** Write a double. NaN and infinities are written as {@code NaN}/{@code Infinity}. */
+    /**
+     * Write a double. JSON has no NaN or Infinity: unless {@code SIMDJSON_ENABLE_NAN_INF}
+     * is compiled in (off by default), non-finite values are written as {@code null},
+     * matching both the C++ {@code string_builder} policy and the width the structure
+     * analyzer estimates for them. With the extension on they keep their
+     * {@code NaN}/{@code Infinity} text.
+     */
     public void number(double x) {
         if (!Double.isFinite(x)) {
+            if (!SimdjsonConstants.SIMDJSON_ENABLE_NAN_INF) {
+                // JSON has no NaN or Infinity: write null, as JSON.stringify does.
+                chars("null");
+                return;
+            }
             if (Double.isNaN(x)) {
                 chars("NaN");
             } else {

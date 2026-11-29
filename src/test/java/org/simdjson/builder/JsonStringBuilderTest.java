@@ -1,8 +1,10 @@
 package org.simdjson.builder;
 
 import org.junit.jupiter.api.Test;
+import org.simdjson.dom.DomParser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Exercises {@link JsonStringBuilder}: escaping, number formatting, container
@@ -116,5 +118,42 @@ class JsonStringBuilderTest {
         b.appendKeyValue("a", 1L);
         b.endObject();
         assertEquals(true, b.validateStructure());
+    }
+
+    // Without SIMDJSON_ENABLE_NAN_INF (the default build), JSON has no NaN or
+    // Infinity: the builder writes null, as JSON.stringify does.
+    // Mirrors C++ nan_inf_as_null.
+    @Test
+    void nanAndInfinityAreWrittenAsNull() {
+        JsonStringBuilder sb = new JsonStringBuilder();
+        sb.startArray();
+        sb.append(1.5);
+        sb.appendComma();
+        sb.append(Double.NaN);
+        sb.appendComma();
+        sb.append(Double.POSITIVE_INFINITY);
+        sb.appendComma();
+        sb.append(Double.NEGATIVE_INFINITY);
+        sb.appendComma();
+        sb.append((double) Float.NaN);
+        sb.appendComma();
+        sb.append((double) Float.NEGATIVE_INFINITY);
+        sb.endArray();
+        assertEquals("[1.5,null,null,null,null,null]", sb.toString());
+
+        // The result is valid JSON again.
+        try (DomParser parser = new DomParser()) {
+            assertNotNull(parser.parse(sb.toString()));
+        }
+    }
+
+    // A non-finite double under a key follows the same policy.
+    @Test
+    void keyValueDoubleNonFiniteWritesNull() {
+        JsonStringBuilder sb = new JsonStringBuilder();
+        sb.startObject();
+        sb.appendKeyValue("x", Double.POSITIVE_INFINITY);
+        sb.endObject();
+        assertEquals("{\"x\":null}", sb.toString());
     }
 }

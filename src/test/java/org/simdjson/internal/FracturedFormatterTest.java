@@ -64,6 +64,22 @@ class FracturedFormatterTest {
         assertEquals("-42,18446744073709551615,3.5", f.str());
     }
 
+    // Without SIMDJSON_ENABLE_NAN_INF (the default build) JSON has no NaN or
+    // Infinity: like the C++ string_builder, non-finite doubles render as "null"
+    // — which is also the width structure_analyzer estimates for them.
+    @Test
+    void nonFiniteDoublesRenderAsNull() {
+        FracturedFormatter f = formatter();
+        f.number(Double.NaN);
+        f.comma();
+        f.number(Double.POSITIVE_INFINITY);
+        f.comma();
+        f.number(Double.NEGATIVE_INFINITY);
+        f.comma();
+        f.number((double) Float.NaN);
+        assertEquals("null,null,null,null", f.str());
+    }
+
     @Test
     void stringsAreEscaped() {
         FracturedFormatter f = formatter();

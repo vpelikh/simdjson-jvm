@@ -1,6 +1,7 @@
 package org.simdjson.builder;
 
 import org.simdjson.internal.JsonFormatUtils;
+import org.simdjson.internal.SimdjsonConstants;
 import org.simdjson.internal.ToChars;
 
 /**
@@ -62,10 +63,19 @@ public final class JsonStringBuilder {
     }
 
     /**
-     * Append a double. Non-finite values are written as {@code NaN}/{@code Infinity}.
+     * Append a double. JSON has no NaN or Infinity: unless the non-standard
+     * extension is compiled in ({@code SIMDJSON_ENABLE_NAN_INF}, off by default),
+     * non-finite values are written as {@code null}, as {@code JSON.stringify}
+     * does. Mirrors C++ {@code string_builder::append(number_type)} and
+     * {@code write_double} ({@code generic/builder/json_string_builder-inl.h}).
      */
     public void append(double v) {
         if (!Double.isFinite(v)) {
+            if (!SimdjsonConstants.SIMDJSON_ENABLE_NAN_INF) {
+                // JSON has no NaN or Infinity: write null, as JSON.stringify does.
+                buffer.append("null");
+                return;
+            }
             if (Double.isNaN(v)) {
                 buffer.append("NaN");
             } else {
