@@ -99,6 +99,22 @@ public final class FracturedJsonBuilder {
         }
     }
 
+    /**
+     * Write an element on a single line, whatever its depth. Mirrors C++
+     * {@code fractured_string_builder::format_element_inline}: the children of an
+     * inline value are written inline as well. Going through formatElement() would
+     * let decideLayout() pick another layout for them (e.g. at a depth not past
+     * alwaysExpandDepth), which a single line cannot show: it would only add table
+     * padding and drop the comma padding.
+     */
+    private void formatElementInline(DomElement elem, ElementMetrics metrics) {
+        switch (elem.type()) {
+            case ARRAY -> formatArrayInline(elem.getArray(), metrics);
+            case OBJECT -> formatObjectInline(elem.getObject(), metrics);
+            default -> formatScalar(elem);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Arrays
     // ------------------------------------------------------------------
@@ -136,7 +152,7 @@ public final class FracturedJsonBuilder {
                 format.printSpace();
             }
             first = false;
-            formatElement(elem, metrics.childAt(childIdx), 0, false, 0);
+            formatElementInline(elem, metrics.childAt(childIdx));
             childIdx++;
         }
 
@@ -593,7 +609,7 @@ public final class FracturedJsonBuilder {
             if (options.isColonPadding()) {
                 format.printSpace();
             }
-            formatElement(field.value(), metrics.childAt(childIdx), 0, false, 0);
+            formatElementInline(field.value(), metrics.childAt(childIdx));
             childIdx++;
         }
 

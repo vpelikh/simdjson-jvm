@@ -636,6 +636,28 @@ class FracturedJsonTest {
                 FracturedJson.fracturedJson(parse("{\"a\":{\"x\":1,\"y\":2}}"), children));
     }
 
+    // always_expand_depth applies to the depth a value is rendered at, not to the
+    // children of a value written inline: once a container is chosen for the inline
+    // layout its nested arrays and objects must be written inline too, with the
+    // usual comma padding and no table padding. Routing them back through
+    // formatElement() let decideLayout pick an expanded/table layout at depth 0 that
+    // a single line cannot show.
+    // Mirrors C++ always_expand_depth_inline_children_test.
+    @Test
+    void alwaysExpandDepthInlineChildren() {
+        String json = "{\"b\":[[1,2],[4,555]],\"c\":{\"d\":{\"e\":1,\"f\":2}}}";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setAlwaysExpandDepth(0);
+        String formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"b\": [ [1, 2], [4, 555] ],\n"
+                        + "    \"c\": { \"d\": {\"e\": 1, \"f\": 2} }\n"
+                        + "}",
+                formatted);
+        assertSameContent(json, formatted);
+    }
+
     @Test
     void bracketPaddingCountedInArrayLength() {
         FracturedJsonOptions padded = new FracturedJsonOptions();
