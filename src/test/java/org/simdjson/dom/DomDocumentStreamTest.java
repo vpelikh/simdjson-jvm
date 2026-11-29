@@ -253,4 +253,69 @@ class DomDocumentStreamTest {
         }
         assertEquals("1|2.5|-300.0|[4]|17|", got.toString());
     }
+
+    /**
+     * Mirror of the C++ {@code white_space_before_string_cut_by_batch}
+     * (document_stream_tests.cpp): with batch size 32 the second batch starts with white
+     * space and cuts a 26-byte string. A string that fits in a batch starting at its
+     * quote must not surface as CAPACITY; stage 1 resumes at the quote instead (#3095).
+     */
+    @Test
+    void whiteSpaceBeforeStringCutByBatch() {
+        byte[] json = ("\"a\"" + " ".repeat(40) + "\"" + "x".repeat(24) + "\" \"b\"")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int[] expectedIndex = {0, 43, 70};
+        String[] expectedValue = {"a", "x".repeat(24), "b"};
+        try (DomParser parser = new DomParser()) {
+            org.simdjson.dom.DomDocumentStream stream =
+                    parser.parseMany(json, 32, StreamFormat.WHITESPACE_DELIMITED);
+            java.util.List<Integer> indexes = new ArrayList<>();
+            java.util.List<String> values = new ArrayList<>();
+            int count = 0;
+            for (DomElement doc : stream) {
+                assertTrue(count < expectedValue.length, "input overflow");
+                indexes.add(stream.currentIndex());
+                values.add(doc.getString());
+                count++;
+            }
+            assertEquals(3, count, "document count");
+            for (int i = 0; i < expectedValue.length; i++) {
+                assertEquals(expectedValue[i], values.get(i), "value " + i);
+                assertEquals(expectedIndex[i], (int) indexes.get(i), "index " + i);
+            }
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code white_space_before_document_cut_by_comma_delimited_batch}
+     * (document_stream_tests.cpp): a comma-delimited batch that holds only white space
+     * and the start of a cut document, with no root comma, resumes at the document
+     * rather than reporting a too-big record (#3095). Checked for a cut string and a
+     * cut array.
+     */
+    @Test
+    void whiteSpaceBeforeDocumentCutByCommaDelimitedBatch() {
+        String quoted = "\"" + "x".repeat(24) + "\"";
+        String[] cut = {quoted, "[1,2,3,4,5,6,7,8,9,10,11]"};
+        for (String doc0 : cut) {
+            byte[] json = ("\"a\"," + " ".repeat(40) + doc0 + ", \"b\"")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (DomParser parser = new DomParser()) {
+                org.simdjson.dom.DomDocumentStream stream =
+                        parser.parseMany(json, 32, StreamFormat.COMMA_DELIMITED);
+                int count = 0;
+                for (DomElement doc : stream) {
+                    assertTrue(count < 3, "input: " + doc0);
+                    if (count == 1) {
+                        assertEquals(44, stream.currentIndex(),
+                                "second document index for " + doc0);
+                        assertEquals(doc0, doc.toJsonString(),
+                                "second document value for " + doc0);
+                    }
+                    count++;
+                }
+                assertEquals(3, count, "documents for " + doc0);
+            }
+        }
+    }
 }

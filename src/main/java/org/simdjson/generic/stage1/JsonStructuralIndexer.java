@@ -231,7 +231,14 @@ public final class JsonStructuralIndexer {
             if (haveUnclosedString) {
                 finalN--;
                 if (finalN == 0) {
-                    return ErrorCode.CAPACITY;
+                    // White space before a document the batch cut: a later batch starting at
+                    // the document may hold it, so report EMPTY and resume at the first
+                    // structural (slot 0), not CAPACITY (C++ finish, #3095).
+                    if (indexer.readAt(0) == 0) {
+                        return ErrorCode.CAPACITY;
+                    }
+                    setNStructuralIndexesCallback.set(0);
+                    return ErrorCode.EMPTY;
                 }
             }
             // Truncate the input to the end of the last complete document (or zero).
@@ -340,7 +347,13 @@ public final class JsonStructuralIndexer {
             if (haveUnclosedString) {
                 finalN--;
                 if (finalN == 0) {
-                    return ErrorCode.CAPACITY;
+                    // As in streaming_partial: white space before the cut document means a
+                    // batch starting at the document may hold it; EMPTY advances there.
+                    if (indexer.readAt(0) == 0) {
+                        return ErrorCode.CAPACITY;
+                    }
+                    setNStructuralIndexesCallback.set(0);
+                    return ErrorCode.EMPTY;
                 }
             }
             long newCount = FindNextDocumentIndex.filterCommaDelimited(

@@ -754,6 +754,73 @@ class OnDemandDocumentStreamTest {
     }
 
     /**
+     * Mirror of the C++ {@code white_space_before_string_cut_by_batch}
+     * (ondemand_document_stream_tests.cpp): with batch size 32 the second batch starts
+     * with white space and cuts a 26-byte string. The string fits in a batch that starts
+     * at its quote, as an array would: where only the cut string stands in the way, stage
+     * 1 must report an empty batch that resumes at the quote (#3095), not CAPACITY.
+     */
+    @Test
+    void whiteSpaceBeforeStringCutByBatch() {
+        byte[] json = ("\"a\"" + " ".repeat(40) + "\"" + "x".repeat(24) + "\" \"b\"")
+                .getBytes(StandardCharsets.UTF_8);
+        int[] expectedIndex = {0, 43, 70};
+        String[] expectedValue = {"a", "x".repeat(24), "b"};
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocumentStream stream =
+                    parser.iterateMany(json, 32, StreamFormat.WHITESPACE_DELIMITED);
+            java.util.List<Integer> indexes = new ArrayList<>();
+            java.util.List<String> values = new ArrayList<>();
+            int count = 0;
+            for (OnDemandDocument doc : stream) {
+                assertTrue(count < expectedValue.length, "input overflow");
+                indexes.add(stream.currentIndex());
+                values.add(doc.getString());
+                count++;
+            }
+            assertEquals(3, count, "document count");
+            for (int i = 0; i < expectedValue.length; i++) {
+                assertEquals(expectedValue[i], values.get(i), "value " + i);
+                assertEquals(expectedIndex[i], (int) indexes.get(i), "index " + i);
+            }
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code white_space_before_document_cut_by_comma_delimited_batch}
+     * (ondemand_document_stream_tests.cpp): a comma-delimited batch starts after the root
+     * comma that ends the previous batch; when it holds white space and the start of a
+     * document that it cuts, with no root comma, stage 1 must resume at the document
+     * instead of claiming the batch is one too-big record (#3095). Checked for both a
+     * cut string and a cut array.
+     */
+    @Test
+    void whiteSpaceBeforeDocumentCutByCommaDelimitedBatch() {
+        String quoted = "\"" + "x".repeat(24) + "\"";
+        String[] cut = {quoted, "[1,2,3,4,5,6,7,8,9,10,11]"};
+        for (String doc0 : cut) {
+            byte[] json = ("\"a\"," + " ".repeat(40) + doc0 + ", \"b\"")
+                    .getBytes(StandardCharsets.UTF_8);
+            try (OnDemandParser parser = new OnDemandParser()) {
+                OnDemandDocumentStream stream =
+                        parser.iterateMany(json, 32, StreamFormat.COMMA_DELIMITED);
+                int count = 0;
+                for (OnDemandDocument doc : stream) {
+                    assertTrue(count < 3, "input: " + doc0);
+                    int index = stream.currentIndex();
+                    String raw = doc.rawJson();
+                    if (count == 1) {
+                        assertEquals(44, index, "second document index for " + doc0);
+                        assertEquals(doc0, raw.trim(), "second document raw JSON for " + doc0);
+                    }
+                    count++;
+                }
+                assertEquals(3, count, "documents for " + doc0);
+            }
+        }
+    }
+
+    /**
      * Mirror of the C++ {@code trailing_whitespace_as_padding} / {@code check_trailing_whitespace}
      * (tests/dom/padding_contents_tests.cpp): a padded_string_view whose only padding is white
      * space counted as document content behaves like white-space-less garbage — the parsers may

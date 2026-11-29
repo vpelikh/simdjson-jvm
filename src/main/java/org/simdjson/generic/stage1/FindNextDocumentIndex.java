@@ -274,8 +274,14 @@ public final class FindNextDocumentIndex {
             return findNextDocumentIndex(buf, structuralIndexes, writeIdx);
         }
         if (rootCommaCount == 0) {
-            // No root commas found; we cannot confirm any document is complete.
-            return writeIdx > 0 ? DOCUMENT_TOO_LARGE : 0;
+            // No root commas found; we cannot confirm any document is complete. The whole
+            // batch might be one incomplete document, but if white space comes before it, a
+            // batch that starts at the document may hold it: resume at the first structural
+            // index, the slot the caller reads for an EMPTY batch (C++ #3095).
+            if (structuralIndexes.get(INDEX, 0L) > 0) {
+                return 0;
+            }
+            return DOCUMENT_TOO_LARGE;
         }
 
         // We have at least one root comma. Documents before the last comma are complete; the
