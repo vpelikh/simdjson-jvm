@@ -197,10 +197,31 @@ public final class JsonStructuralIndexer {
             if (error != ErrorCode.SUCCESS && error != ErrorCode.UNCLOSED_STRING) {
                 return error;
             }
-        } else {
-            if (error != ErrorCode.SUCCESS) {
-                return error;
+        } else if (error != ErrorCode.SUCCESS) {
+            // Stage 1 must not let an unclosed string hide UTF-8 errors:
+            // UNCLOSED_STRING must not mask UTF8_ERROR or UNESCAPED_CHARS raised by the bytes that
+            // WERE complete, because callers that tolerate UNCLOSED_STRING (the on-demand
+            // allow-incomplete-json role) would otherwise iterate over invalid input. Decision
+            // table of the C++ should_we_exit branch in json_structural_indexer::finish():
+            // unescaped control characters first, then UTF-8 revalidated over the buffer trimmed
+            // with trim_partial_utf8 so a character cut exactly by the end of the input stays part
+            // of the unclosed string and remains tolerated ("as when streaming"). This portable
+            // kernel models C++'s generic scanner.finish() with only UNCLOSED_STRING as a possible
+            // non-SUCCESS code here, so the branch only ever decides how an unclosed string is
+            // reported; the streaming tolerance path above keeps its batch-boundary semantics.
+            if (unescapedCharsError != 0) {
+                return ErrorCode.UNESCAPED_CHARS;
             }
+            // Mirrors `checker.errors() != SUCCESS && !generic_validate_utf8(buf,
+            // trim_partial_utf8(buf, len))`: rescan the prefix up to the last complete character
+            // only when the live checker flagged something; the zero padding the block scanner
+            // fed past `len` can turn an end-cut character into a hard flag, which is exactly the
+            // case the trimmed revalidation forgives.
+            if ((utf8.hasError() || utf8.incomplete())
+                    && !Utf8Validator.validateUtf8(buf, BitManipulation.trimPartialUtf8(buf, len))) {
+                return ErrorCode.UTF8_ERROR;
+            }
+            return error;
         }
         boolean haveUnclosedString = (error == ErrorCode.UNCLOSED_STRING);
 
