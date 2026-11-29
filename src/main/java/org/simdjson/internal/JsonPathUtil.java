@@ -252,4 +252,58 @@ public final class JsonPathUtil {
         }
         return new PathStep("", jsonPath.substring(i));
     }
+
+    /**
+     * Split a whole JSONPath into steps like {@code parse_wildcard_json_path} does and join them
+     * into one JSON pointer, mirroring upstream PR #2968: a bracket-quoted key ({@code ['b']},
+     * {@code ["b"]}) is the key {@code b}, not {@code 'b'} with its quotes. Converting the path
+     * as a whole with {@link #toPointer} keeps the quotes verbatim, so a tail such as the
+     * {@code ['b']} in {@code $.d[*]['b']} looked for a key literally spelled {@code 'b'} and
+     * silently matched nothing. Each step is escaped like the wildcard steps are (a raw
+     * {@code '/'} would split one key into two pointer tokens, a raw {@code '~'} would
+     * invalidate it); what does not split into a step (e.g. {@code [b]}, the key {@code b}) is
+     * converted as at_path does.
+     *
+     * @param jsonPath the JSONPath expression (may start with {@code $})
+     * @return the equivalent JSON pointer, or {@code null} if some non-splittable remainder is
+     *         not a valid path (mirrors the C++ {@code "-1"} sentinel turning the tail invalid)
+     */
+    public static String toSplitPointer(String jsonPath) {
+        StringBuilder pointer = new StringBuilder(jsonPath.length() * 2);
+        String rest = jsonPath;
+        while (!rest.isEmpty()) {
+            PathStep step = getNextKeyAndJsonPath(rest);
+            if (step.key().isEmpty()) {
+                // A malformed step leaves the whole remainder to be converted as one piece.
+                String tail = toPointer(rest);
+                if (tail == null) {
+                    return null; // sentinel "-1": the tail (and the path) is invalid
+                }
+                pointer.append(tail);
+                break;
+            }
+            appendEscapedKey(pointer, step.key());
+            rest = step.rest();
+        }
+        return pointer.toString();
+    }
+
+    /**
+     * The {@code append_key} lambda of {@code parse_wildcard_json_path}: each key is consumed by
+     * {@code at_pointer}, which unescapes {@code ~0}/{@code ~1}, so {@code '~'} and {@code '/'}
+     * in the key must be escaped before appending it as a pointer token.
+     */
+    private static void appendEscapedKey(StringBuilder pointer, String key) {
+        pointer.append('/');
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c == '~') {
+                pointer.append("~0");
+            } else if (c == '/') {
+                pointer.append("~1");
+            } else {
+                pointer.append(c);
+            }
+        }
+    }
 }

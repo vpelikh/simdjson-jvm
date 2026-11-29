@@ -642,9 +642,10 @@ class DomParserTest {
         try (DomParser parser = new DomParser()) {
             DomElement root = parser.parse("{\"a\":{\"b\":1,\"c\":2}}");
             // Bracket-quoted keys resolve through at_path_with_wildcard (where the quotes
-            // are stripped by get_next_key_and_json_path) when a wildcard segment follows,
-            // like the C++ json_path_tests ($["address"].*). A plain at_path does not strip
-            // quotes, so consecutive quoted keys without a wildcard would fail.
+            // are stripped by get_next_key_and_json_path) like the C++ json_path_tests
+            // ($["address"].*). Since upstream PR #2968 they also resolve without any
+            // wildcard following: consecutive quoted keys such as $['a']['b'] address the
+            // key b. A plain at_path still converts brackets verbatim (see atPathNavigates).
             java.util.List<Long> got = new java.util.ArrayList<>();
             for (DomElement e : root.atPathWithWildcard("$['a'].*")) {
                 got.add(e.getInt64());
@@ -656,6 +657,11 @@ class DomParserTest {
                 got2.add(e.getInt64());
             }
             assertEquals(java.util.List.of(1L, 2L), got2);
+
+            // Upstream PR #2968: without a trailing wildcard the tail is split into steps too,
+            // so the bracket-quoted key resolves where it used to look up 'b' with its quotes.
+            assertEquals(java.util.List.of(1L), walkValues(root, "$['a']['b']"));
+            assertEquals(java.util.List.of(2L), walkValues(root, "$[\"a\"][\"c\"]"));
         }
     }
 
@@ -823,6 +829,30 @@ class DomParserTest {
                     () -> doc.atPathWithWildcard("$.d[*]['b*'][")).error());
             assertEquals(ErrorCode.INVALID_JSON_POINTER, assertThrows(SimdjsonError.class,
                     () -> doc.atPathWithWildcard("$.d[*]['b")).error());
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code quoted_key_after_last_wildcard} (dom/json_path_tests.cpp,
+     * upstream PR #2968): a bracket-quoted key is the key without its quotes after the last
+     * wildcard too, as before a wildcard and in On-Demand. The rest of the path used to be
+     * converted as a whole, so {@code $.d[*]['b']} looked for the key {@code 'b'} (quotes
+     * included) and silently matched nothing.
+     */
+    @Test
+    void quotedKeyAfterLastWildcard() {
+        final String json = "{\"d\":[{\"b\":1},{\"b\":2}],\"a\":{\"b/c\":{\"e\":3}}}";
+        try (DomParser parser = new DomParser()) {
+            DomElement doc = parser.parse(json);
+            for (String path : new String[]{"$.d[*]['b']", "$.d[*][\"b\"]", "$[*][*]['b']"}) {
+                assertEquals(java.util.List.of(1L, 2L), walkValues(doc, path), path);
+            }
+            for (String path : new String[]{"$['a']['b/c'].e", "$.a['b/c']['e']", "$[\"a\"].b/c[\"e\"]"}) {
+                assertEquals(java.util.List.of(3L), walkValues(doc, path), path);
+            }
+            // Without a wildcard, a missing key is still an error.
+            assertEquals(ErrorCode.NO_SUCH_FIELD, assertThrows(SimdjsonError.class,
+                    () -> doc.atPathWithWildcard("$['a']['x']")).error());
         }
     }
 }

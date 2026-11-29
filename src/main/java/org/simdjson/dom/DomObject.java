@@ -288,7 +288,14 @@ public final class DomObject implements Iterable<KeyValuePair> {
             }
             return result;
         } else {
-            return List.of(atPath(jsonPath));
+            // Without a wildcard the whole path still resolves segment by segment so that a
+            // bracket-quoted key is the key without its quotes (upstream PR #2968): converting
+            // the path as a whole would look up 'b' with its quotes and silently match nothing.
+            String pointer = JsonPathUtil.toSplitPointer(jsonPath);
+            if (pointer == null) {
+                throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
+            }
+            return List.of(atPointer(pointer));
         }
     }
 
