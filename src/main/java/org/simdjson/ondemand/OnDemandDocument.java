@@ -480,7 +480,9 @@ public final class OnDemandDocument {
      */
     public OnDemandValue atPath(String jsonPath) {
         tryRewind();
-        if (jsonPath.isEmpty()) {
+        // The empty path and the root selector both address the whole document
+        // (C++ document::at_path).
+        if (jsonPath.isEmpty() || jsonPath.equals("$")) {
             return getValue();
         }
         JsonType t = type();

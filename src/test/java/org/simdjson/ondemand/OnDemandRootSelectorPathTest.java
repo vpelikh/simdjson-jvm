@@ -75,8 +75,34 @@ class OnDemandRootSelectorPathTest {
     }
 
     @Test
+    void documentRootAcceptsTheRootSelector() {
+        // Mirrors the C++ document-level rows: run_success_test({"answer":42}, "$"),
+        // run_success_test([1,2], "$") and run_failure_test(42, "$", SCALAR_DOCUMENT_AS_VALUE).
+        // The empty path already answered with the whole document; "$" must do the same, and a
+        // scalar document keeps inheriting the "not a value" verdict from getValue().
+        try (OnDemandParser parser = new OnDemandParser()) {
+            assertEquals(42L, parser.iterate("{\"answer\":42}").atPath("$").atKey("answer").getInt64(),
+                    "an object document answers the root selector");
+
+            OnDemandValue list = parser.iterate("[1,2]").atPath("$");
+            assertEquals(2L, list.getArray().countElements(), "the root value renders the whole array");
+            assertEquals(2L, parser.iterate("[1,2]").atPath("$").getArray().at(1L).getInt64(),
+                    "queries continue from the root value");
+
+            OnDemandDocument scalarDoc = parser.iterate("42");
+            assertEquals(ErrorCode.SCALAR_DOCUMENT_AS_VALUE,
+                    assertThrows(SimdjsonError.class, () -> scalarDoc.atPath("$")).error(),
+                    "a scalar document is still not a value");
+
+            // The two spellings agree, as they do in C++ where both short-circuit together.
+            OnDemandDocument doc = parser.iterate("{\"answer\":42}");
+            assertEquals(42L, doc.atPath("").atKey("answer").getInt64());
+        }
+    }
+
+    @Test
     void rootSelectorChainLegsMirrorUpstreamCases() {
-        // Mirrors ondemand json_path_tests.root_selector_on_value from simdjson 4102edf:
+        // Mirrors ondemand json_path_tests.root_selector_on_value:
         // doc.at_path("$.a") → value.at_path("$") renders the same subtree, chained queries keep
         // resolving, scalars answer "$" with themselves, and non-selector garbage on a scalar
         // stays INVALID_JSON_POINTER.
