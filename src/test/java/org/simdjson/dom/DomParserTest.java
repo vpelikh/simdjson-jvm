@@ -3,6 +3,7 @@ package org.simdjson.dom;
 import org.junit.jupiter.api.Test;
 import org.simdjson.ErrorCode;
 import org.simdjson.SimdjsonError;
+import org.simdjson.internal.SimdjsonConstants;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -512,6 +513,112 @@ class DomParserTest {
             parser.parse(DOC);
             assertTrue(parser.capacity() >= DOC.length());
             parser.close();
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code failed_allocate_then_parse} ({@code tests/dom/errortests.cpp}),
+     * which pins that a failed {@code allocate()} must not keep a half-built implementation
+     * behind. On a fresh parser an invalid {@code max_depth} must return CAPACITY and
+     * leave no implementation behind: capacity stays 0 and max_depth reports
+     * DEFAULT_MAX_DEPTH — reached through the {@code implementation == null} ternaries of
+     * {@code parser::capacity()} / {@code parser::max_depth()}, i.e.
+     * {@link DomParser#capacity()} / {@link DomParser#maxDepth()} — so the next parse starts
+     * over at the default depth instead of skipping reallocation and running stage 2 without
+     * its open_containers stack. An already-allocated parser keeps its capacity and stacks
+     * through a rejected realloc. Upstream pins this through the public API probes only, so
+     * nothing below touches {@code implementation()}.
+     *
+     * <p>Error-code mapping: C++ {@code parser.allocate(cap, depth)} returns an error_code,
+     * like {@link DomParser#allocate(long, long)}, so this mirrors ASSERT_ERROR with an
+     * assertEquals on the returned code rather than {@code assertThrows(...).error()} (which
+     * this file uses for the throwing value APIs). Upstream sweeps bad depths
+     * {@code {0, SIMDJSON_MAX_DEPTH + 1}}; the oversized leg is swept here verbatim, while
+     * explicit zero is this port's documented heal-to-default divergence pinned by
+     * DomDocumentStreamSecurityTest.zeroMaxDepthDoesNotYieldEmptyStack — see
+     * {@link #explicitZeroDepthHealsToDefaultHere()} for the legs that carry over.
+     */
+    @Test
+    void failedAllocateThenParse() {
+        final String json = "[1,2,3]";
+        final String scalar = "1";
+        long[] badDepths = {SimdjsonConstants.SIMDJSON_MAX_DEPTH + 1};
+        for (long badDepth : badDepths) {
+            try (DomParser parser = new DomParser()) {
+                // ASSERT_ERROR( parser.allocate(1024, bad_depth), CAPACITY )
+                assertEquals(ErrorCode.CAPACITY, parser.allocate(1024, badDepth),
+                        "bad depth " + badDepth);
+                // ASSERT_EQUAL( parser.capacity(), 0 ): the half-built implementation must be
+                // dropped, not kept with buffers partially initialised.
+                assertEquals(0, parser.capacity(), "bad depth " + badDepth);
+                // ASSERT_EQUAL( parser.max_depth(), DEFAULT_MAX_DEPTH ): reported through the
+                // null-implementation branch, exactly as C++ parser::max_depth().
+                assertEquals(SimdjsonConstants.DEFAULT_MAX_DEPTH, parser.maxDepth(),
+                        "bad depth " + badDepth);
+                // ASSERT_SUCCESS on both follow-up parses: the next parse() rebuilds from
+                // scratch at the default depth instead of writing open_containers[0] through
+                // a missing stack.
+                DomElement doc = parser.parse(json);
+                assertEquals(3, doc.getArray().size());
+                assertEquals(2L, doc.at(1).getInt64());
+                assertEquals(1L, parser.parse(scalar).getInt64());
+            }
+        }
+        // "A parser that was already allocated keeps its settings."
+        for (long badDepth : badDepths) {
+            try (DomParser parser = new DomParser()) {
+                assertEquals(ErrorCode.SUCCESS, parser.allocate(1024, 16));
+                assertEquals(ErrorCode.CAPACITY, parser.allocate(1024, badDepth),
+                        "bad depth " + badDepth);
+                assertEquals(1024, parser.capacity(), "bad depth " + badDepth);
+                assertEquals(16, parser.maxDepth(), "bad depth " + badDepth);
+                // The previous stacks survived the rejected realloc: stage 2 still runs.
+                assertEquals(3, parser.parse(json).getArray().size());
+            }
+        }
+    }
+
+    /**
+     * The same {@code failed_allocate_then_parse} case: its reset-after-failed-create
+     * guard also covers failures other than the depth sweep — in C++ any error from
+     * {@code create_dom_parser_implementation} resets the implementation. A rejected capacity
+     * above {@code SIMDJSON_MAXSIZE_BYTES} with an otherwise valid depth exercises the same
+     * drop: the created backend has already committed its stage-2 stack when set_capacity
+     * fails, so keeping it would strand a parser whose reported depth disagrees with a fresh
+     * one. Asserted state matches upstream's post-failure contract (fresh observations, then
+     * a successful parse at the default depth).
+     */
+    @Test
+    void failedCreateOnBadCapacityLeavesFreshParser() {
+        try (DomParser parser = new DomParser()) {
+            long badCapacity = SimdjsonConstants.SIMDJSON_MAXSIZE_BYTES + 1;
+            assertEquals(ErrorCode.CAPACITY, parser.allocate(badCapacity, 16));
+            // Fresh-parser observations, same ternary path as the upstream asserts.
+            assertEquals(0, parser.capacity());
+            assertEquals(SimdjsonConstants.DEFAULT_MAX_DEPTH, parser.maxDepth());
+            assertEquals(3, parser.parse("[1,2,3]").getArray().size());
+        }
+    }
+
+    /**
+     * The {@code bad_depth == 0} leg of upstream's {@code failed_allocate_then_parse}, held at
+     * this port's documented divergence: explicit zero heals to {@code DEFAULT_MAX_DEPTH}
+     * instead of returning CAPACITY (DomDocumentStreamSecurityTest
+     * .zeroMaxDepthDoesNotYieldEmptyStack and VectorDomParserImplTest
+     * .allocateDefaultsDepthWhenNonPositive pin the heal, which C++ size_t callers can never
+     * request because dom::parser omits the argument via a default parameter instead). Every
+     * OTHER assertion of that upstream leg still holds and is pinned here: the parser ends up
+     * at DEFAULT_MAX_DEPTH, fully usable, and both follow-up parses succeed. Flipping the
+     * first line to ErrorCode.CAPACITY is the deferred piece once those two foreign tests are
+     * updated together with {@code DomParser.allocate}.
+     */
+    @Test
+    void explicitZeroDepthHealsToDefaultHere() {
+        try (DomParser parser = new DomParser()) {
+            assertEquals(ErrorCode.SUCCESS, parser.allocate(1024, 0)); // upstream: CAPACITY
+            assertEquals(SimdjsonConstants.DEFAULT_MAX_DEPTH, parser.maxDepth());
+            assertEquals(3, parser.parse("[1,2,3]").getArray().size());
+            assertEquals(1L, parser.parse("1").getInt64());
         }
     }
 

@@ -401,12 +401,43 @@ public final class DomParser implements AutoCloseable {
     /**
      * Allocate the parser buffers for at least {@code capacity} bytes and {@code maxDepth}
      * depth. Returns {@link ErrorCode#SUCCESS} on success.
+     *
+     * <p>Port of {@code simdjson::dom::parser::allocate} ({@code dom/parser-inl.h}). An
+     * implementation that this call had to create and could not finish allocating is dropped,
+     * so a failed call leaves the parser exactly as fresh: the next parse starts over at the
+     * default depth instead of reusing a half-built backend that stage 2 would crash on.
      */
     public ErrorCode allocate(long capacity, long maxDepth) {
-        if (implementation == null) {
+        // Hoisted dom_parser_implementation::set_max_depth validation (C++ clause
+        // max_depth > SIMDJSON_MAX_DEPTH; the SIZE_MAX / sizeof(open_container) clause is
+        // dominated by SIMDJSON_MAX_DEPTH here): an oversized depth must not even reach
+        // implementation creation, matching upstream errortests.cpp
+        // failed_allocate_then_parse (6698b21). The C++ `max_depth == 0` clause is
+        // deliberately absent: this port maps a requested depth of 0 to DEFAULT_MAX_DEPTH at
+        // both surfaces (pinned by DomDocumentStreamSecurityTest.zeroMaxDepthDoesNotYieldEmptyStack
+        // and VectorDomParserImplTest.allocateDefaultsDepthWhenNonPositive), so rejecting it
+        // here would regress those contracts; upstream's CAPACITY-for-explicit-zero verdict is
+        // deferred together with that test update.
+        if (maxDepth > SimdjsonConstants.SIMDJSON_MAX_DEPTH) {
+            return ErrorCode.CAPACITY;
+        }
+        boolean createdHere = implementation == null;
+        if (createdHere) {
             implementation = new DomParserImpl();
         }
-        return implementation.allocate(capacity, maxDepth);
+        ErrorCode err = implementation.allocate(capacity, maxDepth);
+        if (err != ErrorCode.SUCCESS && createdHere) {
+            // Port of `if (err) { implementation.reset(); }` in parser-inl.h allocate()
+            // (errortests.cpp failed_allocate_then_parse): a fresh parser
+            // must not keep a half-built implementation after a failed create — capacity and
+            // stage-2 stacks could disagree, and the next parse would skip reallocation and
+            // run stage 2 against an inconsistent backend. Dropping it restores the fresh
+            // observations: capacity() -> 0 and maxDepth() -> DEFAULT_MAX_DEPTH through the
+            // implementation == null ternaries above (exactly parser::capacity()/max_depth()).
+            implementation.close();
+            implementation = null;
+        }
+        return err;
     }
 
     /** The backend parser implementation (package-private, for {@link DomDocumentStream}). */

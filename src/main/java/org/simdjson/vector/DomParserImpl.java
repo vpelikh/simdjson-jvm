@@ -375,7 +375,13 @@ public final class DomParserImpl implements AutoCloseable {
         try {
             setOpenContainers(allocateNative(newMaxDepth * OpenContainer.BYTE_SIZE));
         } catch (OutOfMemoryError e) {
-            setMaxDepthValue(0);
+            // Commit only on success, as generic set_max_depth does: a failed
+            // stack allocation must leave the previous stacks and depth intact. The pre-fix
+            // C++ dropped the old stacks and zeroed _max_depth, leaving a parser whose depth
+            // did not match its (freed) stacks, which crashed stage 2; this port kept the
+            // stacks but zeroed the depth, the mirror-image mismatch. Neither commit belongs
+            // in the failure path: return MEMALLOC with the parser exactly as it was, ready
+            // for a smaller depth request.
             return ErrorCode.MEMALLOC;
         }
         setMaxDepthValue(newMaxDepth);
