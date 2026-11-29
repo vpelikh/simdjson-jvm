@@ -18,9 +18,14 @@ import org.simdjson.internal.TapeType;
  * upstream {@code is_object[]} stack and {@code MAX_DEPTH = 16} recursion guard. The {@code pretty}
  * flag selects the formatter, exactly like the C++ template parameter: {@code mini_formatter}
  * produces compact (minified) JSON, while {@code pretty_formatter} inserts newlines, indentation
- * and a space after object keys. {@link #append(StringBuilder, DomArray, boolean, int)} and
- * {@link #append(StringBuilder, DomObject, boolean, int)} mirror the recursive C++
- * {@code append(array)} / {@code append(object)} overloads.
+ * and a space after object keys. When the iterative walk exceeds {@code MAX_DEPTH} it recurses
+ * through the {@code base_depth} overload (C++ {@code append(element, base_depth)}, fixed in
+ * upstream PR #2961): the recursive call takes the depth it starts at, skips the indentation its
+ * caller already wrote, and leaves the final newline to the top-level call, so the indentation
+ * keeps growing past 16 levels of nesting. {@link #append(StringBuilder, DomArray, boolean, int)}
+ * and {@link #append(StringBuilder, DomObject, boolean, int)} print their container exactly like
+ * the element holding it, mirroring the post-#2961 C++ {@code append(array)} / {@code append(object)}
+ * overloads which simply delegate to {@code append(element)}.
  */
 final class DomSerializer {
 
@@ -125,10 +130,11 @@ final class DomSerializer {
     /**
      * Append the JSON text of the element rooted at {@code root} to {@code sb}.
      *
-     * <p>1:1 port of the C++ {@code string_builder::append(element)}: it walks the tape with an
-     * explicit depth stack, calls the formatter hooks ({@code print_newline}, {@code print_indents},
-     * {@code print_space}) and only recurses through {@link #append(StringBuilder, DomArray, boolean, int)}
-     * / {@link #append(StringBuilder, DomObject, boolean, int)} once {@link #MAX_DEPTH} is exceeded.
+     * <p>Port of the C++ {@code string_builder::append(element)}, which since upstream PR #2961
+     * is the thin public entry point: it starts the walk at base depth 0 and leaves exactly one
+     * final newline to this call (C++ {@code format.print_newline()}, a no-op in the
+     * {@code mini_formatter}). The recursive call may not add it: the caller owns the trailing
+     * newline.
      *
      * @param sb the destination
      * @param root the tape reference of the element's first entry
@@ -136,6 +142,29 @@ final class DomSerializer {
      * @param indentStep spaces per indentation level (used only when {@code pretty})
      */
     static void append(StringBuilder sb, TapeRef root, boolean pretty, int indentStep) {
+        append(sb, root, pretty, indentStep, 0);
+        if (pretty) {
+            sb.append('\n');
+        }
+    }
+
+    /**
+     * Append an element nested {@code baseDepth} levels deep (C++
+     * {@code string_builder::append(element, base_depth)}): the caller has already written the
+     * indentation (and key) before it, so the first line of this walk prints none and every
+     * other indent is computed from {@code baseDepth + depth}. This is how the iterative walk
+     * crosses the {@code MAX_DEPTH = 16} boundary: past it the walk recurses through this method
+     * with the depth it starts at instead of restarting the indentation count at zero (upstream
+     * PR #2961: before the fix a 70-level array printed ... 52 56 60 4 8 ..., the first nested
+     * bracket landed on the same line as its parent, and every recursion added a stray newline).
+     *
+     * @param sb the destination
+     * @param root the tape reference of the element's first entry
+     * @param pretty {@code true} for {@code pretty_formatter}, {@code false} for {@code mini_formatter}
+     * @param indentStep spaces per indentation level (used only when {@code pretty})
+     * @param baseDepth the nesting depth {@code root} sits at; the caller wrote its indentation
+     */
+    private static void append(StringBuilder sb, TapeRef root, boolean pretty, int indentStep, int baseDepth) {
         Document doc = root.doc();
         long idx = root.jsonIndex();
         int depth = 0;
@@ -149,8 +178,9 @@ final class DomSerializer {
                 // print commas after each value
                 sb.append(pretty ? ",\n" : ",");
             }
-            if (pretty) {
-                printIndents(sb, depth, indentStep);
+            // At depth 0 the caller has already indented the value.
+            if (pretty && depth != 0) {
+                printIndents(sb, baseDepth + depth, indentStep);
             }
             if (isObject[depth]) {
                 // The object key is a STRING tape entry; print escaped key + ':' (+ ' ').
@@ -164,8 +194,9 @@ final class DomSerializer {
                     int startIndex = (int) idx;
                     depth++;
                     if (depth >= MAX_DEPTH) {
-                        // Too deep: recurse and jump to just before the ']'.
-                        append(sb, new DomArray(new TapeRef(doc, startIndex)), pretty, indentStep);
+                        // Too deep: recurse carrying the starting depth, then jump past the ']'
+                        // (matching_brace_index() names the slot after it).
+                        append(sb, new TapeRef(doc, startIndex), pretty, indentStep, baseDepth + depth - 1);
                         idx = iter.matchingBraceIndex() - 1;
                         depth--;
                         break;
@@ -189,7 +220,7 @@ final class DomSerializer {
                     int startIndex = (int) idx;
                     depth++;
                     if (depth >= MAX_DEPTH) {
-                        append(sb, new DomObject(new TapeRef(doc, startIndex)), pretty, indentStep);
+                        append(sb, new TapeRef(doc, startIndex), pretty, indentStep, baseDepth + depth - 1);
                         idx = iter.matchingBraceIndex() - 1;
                         depth--;
                         break;
@@ -258,7 +289,7 @@ final class DomSerializer {
                 }
                 depth--;
                 if (pretty) {
-                    printIndents(sb, depth, indentStep);
+                    printIndents(sb, baseDepth + depth, indentStep);
                 }
                 if (t == TapeType.END_ARRAY) {
                     sb.append(']');
@@ -269,10 +300,7 @@ final class DomSerializer {
             }
 
             if (depth == 0) {
-                if (pretty) {
-                    sb.append('\n');
-                }
-                return; // done (upstream exits the do-while)
+                return; // done (upstream exits the do-while; the caller prints the final newline)
             }
         }
     }
@@ -288,7 +316,11 @@ final class DomSerializer {
     }
 
     /**
-     * Append a whole array using its public iteration API. Mirrors C++ {@code append(array)}.
+     * Append a whole array using its public iteration API. Mirrors the C++
+     * {@code append(dom::array)}, which since upstream PR #2961 prints the array exactly like
+     * the element holding it: the old hand-rolled loop ran each child through
+     * {@code append(element)} and inserted its own commas, so {@code prettify(array)} came out
+     * garbled ("[1\n,[..."). The minified output does not change.
      *
      * @param sb the destination
      * @param value the array
@@ -296,21 +328,14 @@ final class DomSerializer {
      * @param indentStep spaces per indentation level
      */
     static void append(StringBuilder sb, DomArray value, boolean pretty, int indentStep) {
-        sb.append('[');
-        boolean first = true;
-        for (DomElement e : value) {
-            if (!first) {
-                sb.append(',');
-            }
-            first = false;
-            append(sb, e.tape(), pretty, indentStep);
-        }
-        sb.append(']');
+        append(sb, value.tape(), pretty, indentStep);
     }
 
     /**
      * Append a whole object using its public iteration API, preserving duplicate keys and field
-     * order. Mirrors C++ {@code append(object)}.
+     * order. Mirrors the C++ {@code append(dom::object)}, which since upstream PR #2961 prints
+     * the object exactly like the element holding it (see {@link #append(StringBuilder, DomArray,
+     * boolean, int)} for why the old hand-rolled loop garbled {@code prettify(object)}).
      *
      * @param sb the destination
      * @param value the object
@@ -318,20 +343,6 @@ final class DomSerializer {
      * @param indentStep spaces per indentation level
      */
     static void append(StringBuilder sb, DomObject value, boolean pretty, int indentStep) {
-        sb.append('{');
-        boolean first = true;
-        for (KeyValuePair pair : value) {
-            if (!first) {
-                sb.append(',');
-            }
-            first = false;
-            JsonFormatUtils.writeStringEscaped(sb, pair.key());
-            // C++ append(object) uses format.key() only (no print_space), so even in pretty mode
-            // this rarely-taken recursion path prints "key:value" without a space, and without
-            // newlines/indents.
-            sb.append(':');
-            append(sb, pair.value().tape(), pretty, indentStep);
-        }
-        sb.append('}');
+        append(sb, value.tape(), pretty, indentStep);
     }
 }
