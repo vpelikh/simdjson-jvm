@@ -360,13 +360,13 @@ public final class FindNextDocumentIndex {
      * balance, like {@code [,1],}.
      *
      * <p>Port of the C++ {@code ends_with_unfinished_document}. The structural index past the
-     * last one of a partial batch is where the next batch starts: it can be a string that does
-     * not close within the batch. The On-Demand API reads a value or a key only after '{', '[',
-     * ',' or ':', and moves past a token without reading it as a value only when that token is
-     * ',', ':', ']' or '}'. A last document that ends with '{', '[', ',' or ':', or that is
-     * followed by ',', ':', ']' or '}', is invalid JSON, yet its brackets may balance: walking
-     * it, the On-Demand API could read the next batch as a value. Stage 1 leaves such a document
-     * to the next batch, so that the batch ends between two documents.
+     * last one of a partial batch is the end of this window, not a token of it: the byte there
+     * is the first byte of the next window (the resume offset, or {@code len}, kept for batch-
+     * boundary bookkeeping). A finished value must not be rejected because that byte is ',',
+     * ':', ']' or '}'. A last document that itself ends with '{', '[', ',' or ':' is invalid
+     * JSON, yet its brackets may balance: walking it, the On-Demand API could read the next
+     * batch as a value. Stage 1 leaves such a document to the next batch, so that the batch
+     * ends between two documents.
      *
      * @param buf                the JSON buffer
      * @param structuralIndexes  the array of structural indexes
@@ -376,11 +376,8 @@ public final class FindNextDocumentIndex {
     public static boolean endsWithUnfinishedDocument(MemorySegment buf, MemorySegment structuralIndexes,
                                                      int nStructuralIndexes) {
         int last = structuralIndexes.get(INDEX, (long) (nStructuralIndexes - 1) * 4);
-        int next = structuralIndexes.get(INDEX, (long) nStructuralIndexes * 4);
         int lastChar = buf.get(BYTE, last) & 0xff;
-        int nextChar = buf.get(BYTE, next) & 0xff;
-        return lastChar == '{' || lastChar == '[' || lastChar == ',' || lastChar == ':'
-                || nextChar == ',' || nextChar == ':' || nextChar == ']' || nextChar == '}';
+        return lastChar == '{' || lastChar == '[' || lastChar == ',' || lastChar == ':';
     }
 
     /**

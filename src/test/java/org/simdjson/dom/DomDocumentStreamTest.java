@@ -255,6 +255,41 @@ class DomDocumentStreamTest {
     }
 
     /**
+     * Mirror of the C++ {@code complete_value_before_next_batch_punctuation}
+     * (document_stream_tests.cpp): the structural index one past the last token of a partial
+     * batch is the end of this window, and the byte there belongs to the next window. A
+     * finished document must not be deferred because that byte is ',', ':', ']' or '}'; a
+     * document that itself ends with '{', '[', ',' or ':' still goes to the next batch (#2963).
+     */
+    @Test
+    void completeValueBeforeNextBatchPunctuation() {
+        StringBuilder object = new StringBuilder("{\"k\":\"abcdefghijklmno\"}");
+        while (object.length() < 32) {
+            object.append(' ');
+        }
+        object.append(",{\"z\":2}");
+        try (DomParser parser = new DomParser()) {
+            org.simdjson.dom.DomDocumentStream stream = parser.parseMany(
+                    object.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), 32);
+            java.util.Iterator<DomElement> it = stream.iterator();
+            assertTrue(it.hasNext(), "object input yields the completed first document");
+            assertEquals("abcdefghijklmno", it.next().atKey("k").getString());
+        }
+        StringBuilder number = new StringBuilder("123");
+        while (number.length() < 32) {
+            number.append(' ');
+        }
+        number.append("]");
+        try (DomParser parser = new DomParser()) {
+            org.simdjson.dom.DomDocumentStream stream = parser.parseMany(
+                    number.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), 32);
+            java.util.Iterator<DomElement> it = stream.iterator();
+            assertTrue(it.hasNext(), "number input yields the completed first document");
+            assertEquals(123L, it.next().getInt64());
+        }
+    }
+
+    /**
      * Mirror of the C++ {@code white_space_before_string_cut_by_batch}
      * (document_stream_tests.cpp): with batch size 32 the second batch starts with white
      * space and cuts a 26-byte string. A string that fits in a batch starting at its

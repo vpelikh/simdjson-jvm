@@ -805,6 +805,29 @@ class OnDemandDocumentStreamTest {
     }
 
     /**
+     * Mirror of the C++ {@code complete_document_before_next_batch_punctuation}
+     * (ondemand_document_stream_tests.cpp): a finished document at the end of a batch is part
+     * of this batch; the first byte of the next batch is not one of its tokens, even when that
+     * byte is ',', ':', ']' or '}' (#2963).
+     */
+    @Test
+    void completeDocumentBeforeNextBatchPunctuation() {
+        StringBuilder json = new StringBuilder("{\"k\":\"abcdefghijklmno\"}");
+        while (json.length() < 32) {
+            json.append(' ');
+        }
+        json.append(",{\"z\":2}");
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocumentStream stream = parser.iterateMany(
+                    json.toString().getBytes(StandardCharsets.UTF_8), 32,
+                    StreamFormat.WHITESPACE_DELIMITED);
+            java.util.Iterator<OnDemandDocument> it = stream.iterator();
+            assertTrue(it.hasNext(), "the completed first document stays in its batch");
+            assertEquals("abcdefghijklmno", it.next().getObject().atKey("k").getString());
+        }
+    }
+
+    /**
      * Mirror of the C++ {@code white_space_before_string_cut_by_batch}
      * (ondemand_document_stream_tests.cpp): with batch size 32 the second batch starts
      * with white space and cuts a 26-byte string. The string fits in a batch that starts
