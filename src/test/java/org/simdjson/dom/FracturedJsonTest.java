@@ -707,6 +707,58 @@ class FracturedJsonTest {
                 FracturedJson.fracturedJson(parse("{\"a\":{\"b\":{\"c\":{\"d\":\"hello world\"}}}}"), opts));
     }
 
+    // An inline value in an expanded object shares its line with the key, so the
+    // key, the colon and the colon padding must count toward max_total_line_length;
+    // decideLayout only reserved the indentation and the trailing comma, so a value
+    // with a long key could stay inline on a line past the limit.
+    // Mirrors C++ object_key_counted_in_length_test.
+    @Test
+    void objectKeyCountedInLength() {
+        String json = "{\"a_long_key\":[1,2,3],\"another_key\":{\"c\":true}}";
+
+        // "    \"a_long_key\": [1, 2, 3]," is exactly 28 wide.
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(28);
+        String formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"a_long_key\": [1, 2, 3],\n"
+                        + "    \"another_key\": {\n"
+                        + "        \"c\": true\n"
+                        + "    }\n"
+                        + "}",
+                formatted);
+        assertSameContent(json, formatted);
+
+        // One character narrower and the array no longer fits next to its key.
+        opts.setMaxTotalLineLength(27);
+        formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"a_long_key\": [\n"
+                        + "        1, 2, 3\n"
+                        + "    ],\n"
+                        + "    \"another_key\": {\n"
+                        + "        \"c\": true\n"
+                        + "    }\n"
+                        + "}",
+                formatted);
+        assertSameContent(json, formatted);
+
+        // Without colon padding the key takes one character less.
+        opts.setColonPadding(false);
+        formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "{\n"
+                        + "    \"a_long_key\":[1, 2, 3],\n"
+                        + "    \"another_key\":{\n"
+                        + "        \"c\":true\n"
+                        + "    }\n"
+                        + "}",
+                formatted);
+        assertSameContent(json, formatted);
+    }
+
     @Test
     void emptyContainers() {
         assertEquals("[]", FracturedJson.fracturedJson(parse("[]")));

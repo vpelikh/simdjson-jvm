@@ -70,13 +70,26 @@ public final class JsonStructureAnalyzer {
     }
 
     /**
+     * Decide the layout for a value that starts its own line. Mirrors the C++
+     * default {@code key_width = 0} of {@code structure_analyzer::decide_layout}.
+     */
+    public static LayoutMode decideLayout(ElementMetrics metrics, long depth,
+                                          FracturedJsonOptions opts, boolean hasTrailingComma) {
+        return decideLayout(metrics, depth, opts, hasTrailingComma, 0);
+    }
+
+    /**
      * Decide the layout at the given render depth. Kept out of analysis since the
      * same metrics can render inline or expanded at different depths.
+     *
+     * <p>{@code keyWidth} is the width of the key, the colon and its padding
+     * written before the value on its first line (0 if the value has no key).
      *
      * <p>Mirrors C++ {@code structure_analyzer::decide_layout}.
      */
     public static LayoutMode decideLayout(ElementMetrics metrics, long depth,
-                                          FracturedJsonOptions opts, boolean hasTrailingComma) {
+                                          FracturedJsonOptions opts, boolean hasTrailingComma,
+                                          long keyWidth) {
         if (metrics.childCount == 0) {
             return LayoutMode.SINGLE_LINE;
         }
@@ -85,7 +98,8 @@ public final class JsonStructureAnalyzer {
         boolean depthAllowsTable = depth >= opts.getAlwaysExpandDepth();
 
         // Check inline feasibility
-        long reservedWidth = depth * opts.getIndentSpaces() + (hasTrailingComma ? 1 : 0);
+        long reservedWidth = depth * opts.getIndentSpaces() + keyWidth
+                + (hasTrailingComma ? 1 : 0);
         if (depthAllowsInlineOrCompact && metrics.canInline
                 && metrics.estimatedInlineLen + reservedWidth <= opts.getMaxTotalLineLength()) {
             return LayoutMode.SINGLE_LINE;
@@ -268,7 +282,13 @@ public final class JsonStructureAnalyzer {
     // Length estimation
     // ------------------------------------------------------------------
 
-    long estimateStringLength(String s) {
+    /**
+     * Estimate the inline length of a string, including its quotes and escaping.
+     * Mirrors C++ {@code structure_analyzer::estimate_string_length}; public like
+     * in C++ so the formatter can measure the key an inline object value shares
+     * its line with.
+     */
+    public long estimateStringLength(String s) {
         // C++ walks raw UTF-8 bytes: a multi-byte character counts its encoded byte
         // length. Escapes must match JsonFormatUtils.appendEscape: '"' and '\\' and
         // the short control escapes take two characters, other control characters

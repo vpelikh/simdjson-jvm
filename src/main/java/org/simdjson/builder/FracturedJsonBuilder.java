@@ -55,19 +55,19 @@ public final class FracturedJsonBuilder {
     /** Append a DOM element with fractured formatting. */
     public void append(DomElement value) {
         ElementMetrics rootMetrics = analyzer.analyze(value, options);
-        formatElement(value, rootMetrics, 0, false);
+        formatElement(value, rootMetrics, 0, false, 0);
     }
 
     /** Append a DOM array with fractured formatting. */
     public void append(DomArray value) {
         ElementMetrics metrics = analyzer.analyzeArray(value, options);
-        formatArray(value, metrics, 0, false);
+        formatArray(value, metrics, 0, false, 0);
     }
 
     /** Append a DOM object with fractured formatting. */
     public void append(DomObject value) {
         ElementMetrics metrics = analyzer.analyzeObject(value, options);
-        formatObject(value, metrics, 0, false);
+        formatObject(value, metrics, 0, false, 0);
     }
 
     /** Clear the builder. */
@@ -91,10 +91,10 @@ public final class FracturedJsonBuilder {
     // ------------------------------------------------------------------
 
     private void formatElement(DomElement elem, ElementMetrics metrics, long depth,
-                               boolean hasTrailingComma) {
+                               boolean hasTrailingComma, long keyWidth) {
         switch (elem.type()) {
-            case ARRAY -> formatArray(elem.getArray(), metrics, depth, hasTrailingComma);
-            case OBJECT -> formatObject(elem.getObject(), metrics, depth, hasTrailingComma);
+            case ARRAY -> formatArray(elem.getArray(), metrics, depth, hasTrailingComma, keyWidth);
+            case OBJECT -> formatObject(elem.getObject(), metrics, depth, hasTrailingComma, keyWidth);
             default -> formatScalar(elem);
         }
     }
@@ -104,8 +104,9 @@ public final class FracturedJsonBuilder {
     // ------------------------------------------------------------------
 
     private void formatArray(DomArray arr, ElementMetrics metrics, long depth,
-                             boolean hasTrailingComma) {
-        LayoutMode layout = JsonStructureAnalyzer.decideLayout(metrics, depth, options, hasTrailingComma);
+                             boolean hasTrailingComma, long keyWidth) {
+        LayoutMode layout = JsonStructureAnalyzer.decideLayout(metrics, depth, options,
+                hasTrailingComma, keyWidth);
         switch (layout) {
             case SINGLE_LINE -> formatArrayInline(arr, metrics);
             case COMPACT_MULTILINE -> formatArrayCompactMultiline(arr, metrics, depth);
@@ -135,7 +136,7 @@ public final class FracturedJsonBuilder {
                 format.printSpace();
             }
             first = false;
-            formatElement(elem, metrics.childAt(childIdx), 0, false);
+            formatElement(elem, metrics.childAt(childIdx), 0, false, 0);
             childIdx++;
         }
 
@@ -187,11 +188,11 @@ public final class FracturedJsonBuilder {
             if (itemFits) {
                 LayoutMode prev = format.getLayoutMode();
                 format.setLayoutMode(LayoutMode.SINGLE_LINE);
-                formatElement(elem, childMetrics, depth + 1, !isLast);
+                formatElement(elem, childMetrics, depth + 1, !isLast, 0);
                 format.setLayoutMode(prev);
                 format.trackLineLength(childMetrics.estimatedInlineLen);
             } else {
-                formatElement(elem, childMetrics, depth + 1, !isLast);
+                formatElement(elem, childMetrics, depth + 1, !isLast, 0);
             }
             prevItemWasExpanded = !itemFits;
 
@@ -491,7 +492,7 @@ public final class FracturedJsonBuilder {
         {
             LayoutMode prev = format.getLayoutMode();
             format.setLayoutMode(LayoutMode.SINGLE_LINE);
-            formatElement(elem, vm, depth, false);
+            formatElement(elem, vm, depth, false, 0);
             format.setLayoutMode(prev);
         }
 
@@ -535,7 +536,7 @@ public final class FracturedJsonBuilder {
             format.printIndents(depth + 1);
             ElementMetrics childMetrics = metrics.childAt(childIdx);
             boolean isLast = (childIdx + 1 == metrics.childCount);
-            formatElement(elem, childMetrics, depth + 1, !isLast);
+            formatElement(elem, childMetrics, depth + 1, !isLast, 0);
             childIdx++;
         }
 
@@ -551,8 +552,9 @@ public final class FracturedJsonBuilder {
     // ------------------------------------------------------------------
 
     private void formatObject(DomObject obj, ElementMetrics metrics, long depth,
-                              boolean hasTrailingComma) {
-        LayoutMode layout = JsonStructureAnalyzer.decideLayout(metrics, depth, options, hasTrailingComma);
+                              boolean hasTrailingComma, long keyWidth) {
+        LayoutMode layout = JsonStructureAnalyzer.decideLayout(metrics, depth, options,
+                hasTrailingComma, keyWidth);
         if (layout == LayoutMode.SINGLE_LINE) {
             formatObjectInline(obj, metrics);
         } else {
@@ -587,7 +589,7 @@ public final class FracturedJsonBuilder {
             if (options.isColonPadding()) {
                 format.printSpace();
             }
-            formatElement(field.value(), metrics.childAt(childIdx), 0, false);
+            formatElement(field.value(), metrics.childAt(childIdx), 0, false, 0);
             childIdx++;
         }
 
@@ -621,7 +623,10 @@ public final class FracturedJsonBuilder {
                 format.printSpace();
             }
             boolean isLast = (childIdx + 1 == metrics.childCount);
-            formatElement(field.value(), metrics.childAt(childIdx), depth + 1, !isLast);
+            // An inline value shares its line with the key, the colon and its padding.
+            long keyWidth = analyzer.estimateStringLength(field.key()) + 1
+                    + (options.isColonPadding() ? 1 : 0);
+            formatElement(field.value(), metrics.childAt(childIdx), depth + 1, !isLast, keyWidth);
             childIdx++;
         }
 
