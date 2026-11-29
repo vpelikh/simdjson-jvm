@@ -320,14 +320,28 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
     }
 
     private String unescape(RawJsonString in, boolean allowReplacement) {
-        return jsonIter.parser().unescape(in, jsonIter, allowReplacement);
+        // Once a fatal walk error has abandoned the iterator, replay its recorded code
+        // instead of dereferencing the dropped parser.
+        OnDemandParser alive = requireLiveParser();
+        return alive.unescape(in, jsonIter, allowReplacement);
+    }
+
+    /** The owning parser while alive; otherwise the recorded fatal code (or out-of-order). */
+    private OnDemandParser requireLiveParser() {
+        OnDemandParser p = jsonIter.parser();
+        if (p == null) {
+            throw new SimdjsonError(jsonIter.error() != null
+                    ? jsonIter.error() : ErrorCode.OUT_OF_ORDER_ITERATION);
+        }
+        return p;
     }
 
     private String unescapeWobbly(RawJsonString in) {
         // Use the same unescape with replacement; wobbly differs only in invalid-UTF-8
         // tolerance. DomParserImpl's parseWobblyString is exposed on the implementation.
         long dst = jsonIter.stringBufLoc();
-        int end = jsonIter.parser().implementation().parseWobblyString(in.buf(), in.offset(), jsonIter.parser().stringBuf(), dst);
+        OnDemandParser p = requireLiveParser();
+        int end = p.implementation().parseWobblyString(in.buf(), in.offset(), p.stringBuf(), dst);
         if (end < 0) {
             throw new SimdjsonError(ErrorCode.STRING_ERROR);
         }
@@ -410,7 +424,15 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         if (!isAtContainerStart()) {
             throw new SimdjsonError(ErrorCode.OUT_OF_ORDER_ITERATION);
         }
-        if (ubyte(jsonIter.peek(0)) == '}') {
+        // skip_child() relies on a started object beginning with a key: on {"a":{4,...}}
+        // entering the object must fail right away, while a string first token is accepted
+        // here and its missing colon surfaces on the next access, so the empty-container
+        // check costs no extra load for keys.
+        long first = jsonIter.peek(0);
+        if (ubyte(first) == '"') {
+            return true;
+        }
+        if (ubyte(first) == '}') {
             jsonIter.returnCurrentAndAdvance();
             ErrorCode e = endContainer();
             if (e != ErrorCode.SUCCESS) {
@@ -418,7 +440,11 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             }
             return false;
         }
-        return true;
+        // Upstream additionally reports INCOMPLETE_ARRAY_OR_OBJECT when
+        // iterate_allow_incomplete_json cuts the document before its first key; this port has no
+        // such API yet, so the tape rejection stands alone.
+        jsonIter.abandon();
+        throw new SimdjsonError(ErrorCode.TAPE_ERROR);
     }
 
     /** Start an array, returning whether it is non-empty. */
@@ -557,8 +583,55 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         return new ValueIterator(jsonIter, depth + 1, jsonIter.position());
     }
 
-    ErrorCode skipChild() {
-        return jsonIter.skipChild(depth());
+    /**
+     * Skips the current child, knowing where it starts (port of {@code
+     * value_iterator::skip_child(child_start)}): if the iterator is still there the child was
+     * not read and only its first token needs classifying; otherwise we are past the start
+     * and the partial-read rules apply.
+     *
+     * @param childStart the structural-index slot where the current element or field value began
+     */
+    ErrorCode skipChildFrom(int childStart) {
+        if (jsonIter.depth() <= depth()) {
+            return ErrorCode.SUCCESS;
+        }
+        if (jsonIter.position() == childStart) {
+            return jsonIter.skipValue(depth());
+        }
+        return jsonIter.skipPartial(depth());
+    }
+
+    /**
+     * Skips the value of the current field, if it was not read (port of {@code
+     * value_iterator::skip_field_child}): when the colon that {@code fieldValue()} checked is the
+     * last thing consumed and the iterator sits exactly one level deeper than this object, the
+     * value is unread and only its first token decides; otherwise the partial rules apply.
+     */
+    private ErrorCode skipFieldChild() {
+        if (jsonIter.depth() <= depth()) {
+            return ErrorCode.SUCCESS;
+        }
+        if (jsonIter.depth() == depth() + 1 && colonJustChecked()) {
+            return jsonIter.skipValue(depth());
+        }
+        return jsonIter.skipPartial(depth());
+    }
+
+    /** Whether the structural token consumed immediately before the cursor is the field's colon. */
+    private boolean colonJustChecked() {
+        int pos = jsonIter.position();
+        return pos > 0 && ubyte(jsonIter.peekAt(pos - 1)) == ':';
+    }
+
+    /**
+     * Skips the value of a field whose colon was just read (port of {@code
+     * value_iterator::skip_field_value}). Where C++ resets the depth so that a later lookup in a
+     * parent finds nothing, this backend relies on its established contract instead: a fatal walk
+     * error here propagates through the caller's record-walk-error-and-abandon wrapping, which
+     * terminates iteration rather than surfacing a C++ result object.
+     */
+    private ErrorCode skipFieldValue() {
+        return jsonIter.skipValue(depth());
     }
 
     /** The JSON type of this value, without consuming it. */
@@ -624,6 +697,20 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             for (int pos = startPosition; pos < jsonIter.endPosition(); pos++) {
                 int c = ubyte(jsonIter.peekAt(pos));
                 if (c == '[' || c == '{') {
+                    // An object span must open like one: C++ raw_json walks fields, so a span
+                    // whose first token is not a key or the empty closer, or whose opening key
+                    // lacks its colon, errors out (cf. value_iterator::started_object above).
+                    // Structural adjacency makes this whitespace-tolerant by construction.
+                    if (c == '{' && pos + 1 < jsonIter.endPosition()) {
+                        int after = ubyte(jsonIter.peekAt(pos + 1));
+                        if (after != '"' && after != '}') {
+                            throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+                        }
+                        if (after == '"' && pos + 2 < jsonIter.endPosition()
+                                && ubyte(jsonIter.peekAt(pos + 2)) != ':') {
+                            throw new SimdjsonError(ErrorCode.TAPE_ERROR);
+                        }
+                    }
                     if (depth + nesting > jsonIter.parser().maxDepth()) {
                         throw new SimdjsonError(ErrorCode.DEPTH_ERROR);
                     }
@@ -938,7 +1025,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         } else if (!isOpen()) {
             return false;
         } else {
-            error = skipChild();
+            error = skipFieldChild();
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
@@ -954,7 +1041,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
                 return true;
             }
             // No match: skip the value and see if , or } is next.
-            error = skipChild();
+            error = skipFieldValue();
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
@@ -993,7 +1080,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             hasValue = resetObject();
             atFirst = true;
         } else {
-            error = skipChild();
+            error = skipFieldChild();
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
@@ -1010,7 +1097,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             if (keyMatches(actualKey, key)) {
                 return true;
             }
-            error = skipChild();
+            error = skipFieldValue();
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
@@ -1031,7 +1118,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             if (keyMatches(actualKey, key)) {
                 return true;
             }
-            error = skipChild();
+            error = skipFieldValue();
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }

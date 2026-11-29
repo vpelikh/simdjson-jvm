@@ -23,9 +23,14 @@ public final class OnDemandObjectIterator implements Iterator<OnDemandField> {
     private boolean finished;
     /** Whether the last-yielded field still needs to be advanced past on the next traversal. */
     private boolean needAdvance;
+    /** The structural-index slot where the last-yielded field's value starts (C++
+     *  object_iterator's {@code value_start}): skipping from it distinguishes an unread
+     *  field value from one that was entered. */
+    private int valueStart;
 
     OnDemandObjectIterator(ValueIterator iter) {
         this.iter = iter;
+        this.valueStart = iter.position();
     }
 
     OnDemandObjectIterator() {
@@ -37,7 +42,7 @@ public final class OnDemandObjectIterator implements Iterator<OnDemandField> {
             return;
         }
         needAdvance = false;
-        ErrorCode e = iter.skipChild();
+        ErrorCode e = iter.skipChildFrom(valueStart);
         if (e != ErrorCode.SUCCESS) {
             error = e;
             return;
@@ -90,8 +95,10 @@ public final class OnDemandObjectIterator implements Iterator<OnDemandField> {
             error = ex.error();
             throw new NoSuchElementException();
         }
-        // field::start consumed the key and colon, leaving the iterator at the value. The
-        // value must remain usable, so mark the field as needing advancement later.
+        // field::start consumed the key and colon, leaving the iterator at the value. Record
+        // the value's start slot (the C++ operator*'s value_start bookkeeping), then mark the
+        // field as needing advancement later: the value must remain usable.
+        valueStart = iter.position();
         needAdvance = true;
         return field;
     }

@@ -250,6 +250,149 @@ final class JsonIterator {
         return token.buf();
     }
 
+    // Depth change of each structural character when skipping: +1 for [ and {, -1 for ] and }.
+    private static final int[] SKIP_DEPTH_DELTA = new int[256];
+
+    // Class of the first token of a value: 0 for a scalar, 1 for an array or an object, 2 for a
+    // token that cannot start a value: the C++ {@code value_start_class} table.
+    private static final int[] VALUE_START_CLASS = new int[256];
+
+    static {
+        SKIP_DEPTH_DELTA['['] = 1;
+        SKIP_DEPTH_DELTA['{'] = 1;
+        SKIP_DEPTH_DELTA[']'] = -1;
+        SKIP_DEPTH_DELTA['}'] = -1;
+        VALUE_START_CLASS['['] = 1;
+        VALUE_START_CLASS['{'] = 1;
+        VALUE_START_CLASS[':'] = 2;
+        VALUE_START_CLASS[','] = 2;
+        VALUE_START_CLASS[']'] = 2;
+        VALUE_START_CLASS['}'] = 2;
+    }
+
+    /**
+     * Whether the structural character just consumed cannot follow the token before it: a value
+     * or a key follows a colon, a comma or an opening bracket, and nothing else does. Port of
+     * the C++ {@code json_iterator::out_of_place}; because every cursor here moves index by
+     * index, the lookback reads the previous structural token rather than the raw preceding
+     * byte, which makes it whitespace-tolerant by construction.
+     */
+    private boolean outOfPlace(int current) {
+        if (depth <= 1 || position() < 2) {
+            return false;
+        }
+        // A value or a key follows a colon, a comma or an opening bracket; nothing else does.
+        int before = byteAt(peek(-2)) | 0x20;
+        boolean afterStart = before == ':' || before == ',' || before == '{';
+        int cur = current | 0x20;
+        boolean ends = cur == ':' || cur == ',' || cur == '}';
+        return afterStart == ends;
+    }
+
+    private ErrorCode outOfPlaceError() {
+        return reportError(ErrorCode.TAPE_ERROR, "Missing comma, colon or value");
+    }
+
+    /**
+     * Tells whether the string token whose close-brace we are looking at (followed by a colon) is
+     * a key: after a colon or a bracket it is a value; after a comma it is a key only if its
+     * container is an object. Port of the C++ {@code json_iterator::string_is_key}, including
+     * its walk of the tokens after the colon: when that walk closes the enclosing container
+     * with a brace, the string was a value inside an array, not a key.
+     */
+    private boolean stringIsKey() {
+        // The caller consumed the string token, so the current slot is the colon that follows it.
+        // Unlike C++ — whose skip machinery would eat these tokens next anyway — this probe must
+        // not advance the cursor: when it says "value", the scalar fall-through re-reads tokens
+        // from the colon onward through skipRest().
+        int colonSlot = position();
+        int before = colonSlot - 2 >= 0 ? byteAt(peekAt(colonSlot - 2)) : ':';
+        if (before == '{') {
+            return true;
+        }
+        if (before == ':' || before == '[') {
+            return false;
+        }
+        int pos = colonSlot;
+        int walkDepth = 0;
+        while (pos < endPosition()) {
+            walkDepth += SKIP_DEPTH_DELTA[byteAt(peekAt(pos++))];
+            if (walkDepth < 0) {
+                break;
+            }
+        }
+        // Ran off the end: still inside an object, so a key. Otherwise the closer that dropped
+        // the walk below zero decides: '}' means the colon really closed a key, ']' that the
+        // string was an array value followed by a stray colon.
+        return walkDepth >= 0 || byteAt(peekAt(pos - 1)) == '}';
+    }
+
+    /**
+     * Skips the tokens of a container that was entered until the depth returns to
+     * {@code parentDepth}. Port of the C++ {@code json_iterator::skip_rest}: with no logging
+     * state to maintain, the table-driven loop is the only shape needed.
+     */
+    ErrorCode skipRest(int parentDepth) {
+        while (position() < endPosition()) {
+            depth += SKIP_DEPTH_DELTA[byteAt(returnCurrentAndAdvance())];
+            if (depth <= parentDepth) {
+                return ErrorCode.SUCCESS;
+            }
+        }
+        return reportError(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT, "not enough close braces");
+    }
+
+    /**
+     * Skips the value whose first token comes next, classifying only that token: a string and a
+     * number take the same branch, a bracket enters the container-skip, and a colon, comma or
+     * closing bracket where a value should start is out of place. Port of the C++
+     * {@code json_iterator::skip_value}.
+     */
+    ErrorCode skipValue(int parentDepth) {
+        int valueClass = VALUE_START_CLASS[byteAt(returnCurrentAndAdvance())];
+        if (valueClass == 0) {
+            depth--;
+            return ErrorCode.SUCCESS;
+        }
+        if (valueClass == 2) {
+            return outOfPlaceError();
+        }
+        return skipRest(parentDepth);
+    }
+
+    /**
+     * Skips what is left of a child that was entered or read in part: at the first level of the
+     * child we expect a key, a colon, a comma or the closing bracket; deeper, the general
+     * {@link #skipChild} rules apply again. Port of the C++ {@code json_iterator::skip_partial}.
+     */
+    ErrorCode skipPartial(int parentDepth) {
+        if (depth <= parentDepth) {
+            return ErrorCode.SUCCESS;
+        }
+        if (depth != parentDepth + 1) {
+            return skipChild(parentDepth);
+        }
+        // We are in the child container, past its start: at a key, a colon, a comma or the closing
+        // bracket. Another value can only follow a missing comma.
+        switch (byteAt(returnCurrentAndAdvance())) {
+            case ',':
+            case ':':
+                return skipRest(parentDepth);
+            case ']':
+            case '}':
+                depth--;
+                return ErrorCode.SUCCESS;
+            case '"':
+                if (!atEnd() && byteAt(peek(0)) == ':') {
+                    returnCurrentAndAdvance(); // eat up the ':'
+                    return skipRest(parentDepth);
+                }
+                return outOfPlaceError();
+            default:
+                return outOfPlaceError();
+        }
+    }
+
     /**
      * Skip a JSON value, be it a scalar, array or object.
      *
@@ -260,14 +403,20 @@ final class JsonIterator {
         if (depth() <= parentDepth) {
             return ErrorCode.SUCCESS;
         }
-        switch (byteAt(returnCurrentAndAdvance())) {
+        int current = byteAt(returnCurrentAndAdvance());
+        // Three ways a malformed value used to escape this skip: a string value followed by
+        // a colon taken for a key, a colon, comma or closing bracket where a value should
+        // start taken for the end of a value, and a value after a missing comma taken for
+        // the unread child. Each shape is now rejected where it appears.
+        if (outOfPlace(current)) {
+            return outOfPlaceError();
+        }
+        switch (current) {
             case '[':
             case '{':
             case ':':
-                // For the first open array/object in a value, depth is already incremented.
-                break;
             case ',':
-                // Just finished a value in an array/object; need to get back in.
+                // For the first open array/object in a value, depth is already incremented.
                 break;
             case ']':
             case '}':
@@ -282,10 +431,16 @@ final class JsonIterator {
                 break;
             case '"':
                 // At the end, peek() would read the sentinel, which points into the padding.
-                if (!atEnd() && byteAt(peek(0)) == ':') {
-                    // We are at a key.
+                // After a colon or a bracket, or when the walk out of the string lands outside an
+                // object, the string is a value, not a key.
+                if (!atEnd() && byteAt(peek(0)) == ':' && stringIsKey()) {
+                    // We are at a key!!!
+                    // This might happen if you just started an object and you skip it immediately.
                     returnCurrentAndAdvance(); // eat up the ':'
-                    break;
+                    break; // important!!!
+                }
+                if (depth > 1 && position() >= 2 && byteAt(peek(-2)) == '{') {
+                    return outOfPlaceError();
                 }
                 // fall through: must be a scalar
             default:
@@ -297,25 +452,7 @@ final class JsonIterator {
                 break;
         }
 
-        // Now only increment/decrement for arrays/objects.
-        while (position() < endPosition()) {
-            switch (byteAt(returnCurrentAndAdvance())) {
-                case '[':
-                case '{':
-                    depth++;
-                    break;
-                case ']':
-                case '}':
-                    depth--;
-                    if (depth() <= parentDepth) {
-                        return ErrorCode.SUCCESS;
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-        return reportError(ErrorCode.INCOMPLETE_ARRAY_OR_OBJECT, "not enough close braces");
+        return skipRest(parentDepth);
     }
 
     /** Report an unrecoverable error, preventing further iteration. */
