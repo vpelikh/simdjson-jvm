@@ -11,11 +11,13 @@ import java.util.Objects;
 /**
  * A small, public JSONPath query helper for the DOM backend.
  *
- * <p>This covers the basic JSONPath subset simdjson supports: a leading {@code $},
+ * <p>Covers the basic JSONPath subset simdjson supports: a leading {@code $},
  * {@code .key} member access, {@code ['quoted key']} / {@code ["quoted key"]} member access,
  * numeric {@code [index]} access and the {@code [*]} / {@code .*} wildcards, e.g.
- * {@code $.store.book[0].title}. Recursive descent ({@code ..}), filters, slices and unions are
- * not supported and are reported as an invalid path.
+ * {@code $.store.book[0].title}. The lone root selector {@code $} names the element it is
+ * applied to, as {@code at_path_with_wildcard("$")} does upstream. Recursive descent
+ * ({@code ..}), filters, slices and unions are not supported and are reported as an invalid
+ * path.
  *
  * <p>The whole expression is validated before any value is walked, so a malformed path (for
  * example an unterminated bracket-quoted key) throws regardless of whether a wildcard traversal
@@ -37,6 +39,9 @@ public final class JsonPathQuery {
     public static List<DomElement> query(DomElement root, String jsonPath) {
         Objects.requireNonNull(root, "root");
         Objects.requireNonNull(jsonPath, "jsonPath");
+        if ("$".equals(jsonPath)) {
+            return List.of(root); // the root selector names the element it is applied to
+        }
         if (!JsonPathUtil.isValidJsonPath(jsonPath)) {
             throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
         }
@@ -46,13 +51,14 @@ public final class JsonPathQuery {
     }
 
     /**
-     * Whether a JSONPath expression is structurally well formed.
+     * Whether a JSONPath expression is structurally well formed. The lone root selector
+     * {@code $} counts as well formed: it names the root itself.
      *
      * @param jsonPath the JSONPath expression
      * @return {@code true} if the expression can be evaluated by this class
      */
     public static boolean isValid(String jsonPath) {
-        return JsonPathUtil.isValidJsonPath(jsonPath);
+        return "$".equals(jsonPath) || JsonPathUtil.isValidJsonPath(jsonPath);
     }
 
     // ------------------------------------------------------------------

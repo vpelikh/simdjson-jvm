@@ -532,7 +532,10 @@ public final class DomElement implements Comparable<DomElement> {
      * Get every value matching the given JSONPath, which may contain {@code *} wildcards.
      *
      * <p>Port of {@code element::at_path_with_wildcard}: on an array or object this returns
-     * all matches of the wildcard path; on a primitive it returns an empty list.
+     * all matches of the wildcard path; on a primitive it returns an empty list, except for
+     * the lone root selector {@code $}, which names the element itself whatever its type
+     * (mirrors the {@code json_path == "$"} short-circuit of {@code element::at_path_with_
+     * wildcard}, ahead of parsing and of the container-type dispatch).
      *
      * @param jsonPath the JSONPath expression (may start with {@code $})
      * @return the matching elements (possibly empty)
@@ -540,6 +543,9 @@ public final class DomElement implements Comparable<DomElement> {
      */
     public List<DomElement> atPathWithWildcard(String jsonPath) {
         Objects.requireNonNull(jsonPath, "jsonPath");
+        if ("$".equals(jsonPath)) {
+            return List.of(this); // the root selector names this node, scalar included
+        }
         switch (tapeRefType()) {
             case START_OBJECT:
                 return new DomObject(tape).atPathWithWildcard(jsonPath);

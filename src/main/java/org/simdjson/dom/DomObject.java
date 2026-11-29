@@ -231,7 +231,9 @@ public final class DomObject implements Iterable<KeyValuePair> {
      *
      * <p>Port of {@code object::at_path_with_wildcard}. Supports {@code [*]}/{@code .*}
      * object wildcards, {@code ['key']}/{@code ["key"]} and {@code .key} access, and nested
-     * {@code *} through the child elements.
+     * {@code *} through the child elements. The lone root selector {@code $} yields this
+     * object as its single match, as the element lane {@code object::at_path_with_wildcard}
+     * delegates to does.
      *
      * @param jsonPath the JSONPath expression (may start with {@code $})
      * @return the matching elements (possibly empty)
@@ -239,6 +241,9 @@ public final class DomObject implements Iterable<KeyValuePair> {
      */
     public List<DomElement> atPathWithWildcard(String jsonPath) {
         Objects.requireNonNull(jsonPath, "jsonPath");
+        if ("$".equals(jsonPath)) {
+            return List.of(new DomElement(tape)); // the root selector names this node
+        }
         // Validate the whole expression up front so an unterminated bracket-quoted key fails
         // eagerly, rather than being silently skipped when a wildcard walk visits no child.
         if (!JsonPathUtil.isValidJsonPath(jsonPath)) {

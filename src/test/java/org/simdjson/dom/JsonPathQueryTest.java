@@ -61,9 +61,20 @@ class JsonPathQueryTest {
     }
 
     @Test
-    void rootOnlyPathIsRejected() {
-        assertFalse(JsonPathQuery.isValid("$"));
-        assertThrows(SimdjsonError.class, () -> JsonPathQuery.query(parse(STORE), "$"));
+    void rootSelectorNamesTheRoot() {
+        // Upstream recognizes the lone '$' as the JSONPath root selector (it used to
+        // convert to an empty pointer and be rejected as INVALID_JSON_POINTER): it names
+        // the element the query is applied to, over any document type.
+        assertTrue(JsonPathQuery.isValid("$"));
+        List<DomElement> roots = JsonPathQuery.query(parse(STORE), "$");
+        assertEquals(1, roots.size());
+        assertEquals(10L, roots.get(0).atPath("$.expensive").getInt64());
+        assertEquals(42L, JsonPathQuery.query(parse("{\"answer\":42}"), "$").get(0)
+                .atPath("$.answer").getInt64());
+        assertEquals(2L, JsonPathQuery.query(parse("[1,2]"), "$").get(0).getArray().at(1).getInt64());
+        // Scalars answer $ too, as at_path_with_wildcard("$") does.
+        assertEquals(42L, JsonPathQuery.query(parse("42"), "$").get(0).getInt64());
+        assertTrue(JsonPathQuery.query(parse("null"), "$").get(0).isNull());
     }
 
     @Test

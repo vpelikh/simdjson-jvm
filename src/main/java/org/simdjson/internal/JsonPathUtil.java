@@ -20,13 +20,18 @@ public final class JsonPathUtil {
      * 6901. A bracket-quoted key ({@code ['key']}, {@code ["key"]}) is the key without its
      * quotes, as {@link #getNextKeyAndJsonPath} already read it for the wildcard lane
      * (upstream PR #3038); the closing quote must be followed directly by {@code ]}, and a
-     * quoted key missing either stays invalid.
+     * quoted key missing either stays invalid. The lone root selector {@code $} converts to
+     * the empty pointer, which {@code at_pointer} resolves to the node itself (upstream
+     * commit recognizing {@code $} as the JSONPath root selector).
      *
      * @param jsonPath the JSONPath expression
      * @return the equivalent JSON pointer, or {@code null} if the path is not a valid
      *         JSONPath (mirrors the C++ {@code "-1"} sentinel)
      */
     public static String toPointer(String jsonPath) {
+        if ("$".equals(jsonPath)) {
+            return ""; // the root selector names the whole node: empty pointer
+        }
         int i = 0;
         if (!jsonPath.isEmpty() && jsonPath.charAt(0) == '$') {
             i = 1;

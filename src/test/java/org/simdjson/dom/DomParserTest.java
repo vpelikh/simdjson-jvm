@@ -632,6 +632,42 @@ class DomParserTest {
         }
     }
 
+    /**
+     * Mirror of upstream recognizing {@code $} as the JSONPath root selector
+     * (dom/json_path_tests.cpp: the run_success_test entries for {@code "$"} and the flipped
+     * assertion in json_path_with_wildcard, which used to expect INVALID_JSON_POINTER from
+     * a lone {@code $}). The root selector names the value it is applied to over every
+     * document type, singletons through at_path_with_wildcard included, and paths keep
+     * resolving off the returned root.
+     */
+    @Test
+    void rootSelectorNamesRoot() {
+        try (DomParser parser = new DomParser()) {
+            for (String json : new String[]{"{\"answer\":42}", "[1,2]", "42", "true", "null"}) {
+                DomElement doc = parser.parse(json);
+                assertEquals(json, doc.atPath("$").toJsonString(), json);
+                java.util.List<DomElement> values = doc.atPathWithWildcard("$");
+                assertEquals(1, values.size(), json);
+                assertEquals(json, values.get(0).toJsonString(), json);
+            }
+            // Upstream's flipped json_path_with_wildcard assertion: an object answers $ with
+            // itself, not with INVALID_JSON_POINTER anymore. (A further parser.parse would
+            // invalidate this document, so everything below lives off doc or reparses last.)
+            DomElement doc = parser.parse("{\"a\":{\"b\":1},\"c\":[1,2]}");
+            assertTrue(doc.atPathWithWildcard("$").get(0).isObject());
+            // Queries resolve off the root singleton, chained through $ itself.
+            assertEquals(1L, doc.atPath("$").atPath("$.a.b").getInt64());
+            assertEquals(1L, doc.atPath("$.a").atPath("$").atPath("$.b").getInt64());
+            assertEquals(java.util.List.of(1L), walkValues(doc.atPath("$"), "$.a.b"));
+            // Container views accept $ too: upstream's object/array::at_path_with_wildcard
+            // delegate to the element lane that short-circuits $.
+            assertEquals(1, doc.getObject().atPathWithWildcard("$").size());
+            DomElement arr = parser.parse("[1,2]");
+            assertEquals(1, arr.getArray().atPathWithWildcard("$").size());
+            assertEquals(2L, arr.getArray().atPath("$").getArray().at(1).getInt64());
+        }
+    }
+
     @Test
     void atPathWithWildcardObjectValues() {
         try (DomParser parser = new DomParser()) {
