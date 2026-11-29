@@ -261,7 +261,7 @@ public final class FracturedJsonBuilder {
 
             ElementMetrics rowMetrics = metrics.childAt(childIdx);
             if (columns.isEmpty()) {
-                formatTableScalarRow(elem, rowMetrics, metrics.tableRowWidthFull, depth + 1,
+                formatTableScalarRow(elem, rowMetrics, metrics.tableRowWidthFull,
                         metrics.scalarColumnType);
             } else {
                 formatTableRow(elem, rowMetrics, columns, depth + 1);
@@ -302,7 +302,7 @@ public final class FracturedJsonBuilder {
 
             ElementMetrics rowMetrics = metrics.childAt(childIdx);
             if (columns.isEmpty()) {
-                formatTableScalarRow(elem, rowMetrics, metrics.tableRowWidth, depth + 1,
+                formatTableScalarRow(elem, rowMetrics, metrics.tableRowWidth,
                         metrics.scalarColumnType);
             } else {
                 formatTableRow(elem, rowMetrics, columns, depth + 1);
@@ -448,7 +448,7 @@ public final class FracturedJsonBuilder {
                 } else {
                     ElementMetrics vm = ElementMetrics.of(valueMetrics[colIdx]);
                     formatTableLeafValue(values[colIdx], vm, column.width(), column.type(), needsComma,
-                            true, depth);
+                            true);
                 }
 
                 if (!isLastCol && !needsComma) {
@@ -487,7 +487,7 @@ public final class FracturedJsonBuilder {
     /** Write a padded, width-aligned table leaf value. */
     private void formatTableLeafValue(DomElement elem, ElementMetrics vm, long width,
                                       TableColumnType columnType, boolean needsComma,
-                                      boolean addCommaSpace, long depth) {
+                                      boolean addCommaSpace) {
         boolean commaBeforePad = needsComma && commaGoesBeforePadding(columnType);
         boolean commaAfterPad = needsComma && !commaBeforePad;
 
@@ -509,12 +509,12 @@ public final class FracturedJsonBuilder {
             format.oneChar(' ');
         }
 
-        {
-            LayoutMode prev = format.getLayoutMode();
-            format.setLayoutMode(LayoutMode.SINGLE_LINE);
-            formatElement(elem, vm, depth, false, 0);
-            format.setLayoutMode(prev);
-        }
+        // The cell shares its line with the rest of the row: like the children of an
+        // inline value, a container in a cell must be written inline, whatever its
+        // complexity. Routing it through formatElement() let decideLayout pick another
+        // layout that a single line cannot show, so the cell came out wider or narrower
+        // than measured. Mirrors C++ format_table_leaf_value.
+        formatElementInline(elem, vm);
 
         if (commaBeforePad) {
             format.comma();
@@ -532,9 +532,9 @@ public final class FracturedJsonBuilder {
 
     /** Write a single-column (scalar) table row. */
     private void formatTableScalarRow(DomElement elem, ElementMetrics rowMetrics, long width,
-                                      long depth, TableColumnType columnType) {
+                                      TableColumnType columnType) {
         formatTableLeafValue(elem, rowMetrics, width, columnType,
-                false, false, depth);
+                false, false);
     }
 
     /** Format an array expanded: one element per line. */

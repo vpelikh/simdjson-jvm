@@ -742,6 +742,40 @@ class FracturedJsonTest {
         assertSameContent(json, formatted);
     }
 
+    // A table cell is written on the row's line, so a container in a cell must be
+    // written inline, like the children of an inline value. It used to go
+    // through decide_layout(), which picks another layout for a container more
+    // complex than max_inline_complexity: on a single line, that added the
+    // padding of a compact multiline array or dropped the comma padding, so the
+    // cell no longer had its measured width and the columns after it were
+    // misaligned.
+    // Mirrors C++ table_cell_containers_inline_test.
+    @Test
+    void tableCellContainersInline() {
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxInlineComplexity(0);
+
+        String arrays = "[{\"a\":[1,22,333],\"b\":1},{\"a\":\"x\",\"b\":2}]";
+        String formattedArrays = FracturedJson.fracturedJson(parse(arrays), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\": [1, 22, 333], \"b\": 1},\n"
+                        + "    {\"a\": \"x\",          \"b\": 2}\n"
+                        + "]",
+                formattedArrays);
+        assertSameContent(arrays, formattedArrays);
+
+        String objects = "[{\"a\":{\"x\":1,\"y\":2},\"b\":1},{\"a\":\"x\",\"b\":2}]";
+        String formattedObjects = FracturedJson.fracturedJson(parse(objects), opts);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\": {\"x\": 1, \"y\": 2}, \"b\": 1},\n"
+                        + "    {\"a\": \"x\",              \"b\": 2}\n"
+                        + "]",
+                formattedObjects);
+        assertSameContent(objects, formattedObjects);
+    }
+
     @Test
     void bracketPaddingCountedInArrayLength() {
         FracturedJsonOptions padded = new FracturedJsonOptions();
