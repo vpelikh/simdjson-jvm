@@ -163,8 +163,10 @@ public final class FindNextDocumentIndex {
         }
 
         if (isFinal) {
-            // Final batch: all documents are complete (last one ends at EOF).
-            return writeIdx;
+            // A cut number must not be parsed into padding the caller does not initialize.
+            // Leave that record to truncatedBytes(), as streaming_final does (C++ #3122
+            // replaced returning everything here with generic boundary detection).
+            return findNextDocumentIndex(buf, structuralIndexes, writeIdx);
         }
 
         // Partial batch: need to find complete documents only.

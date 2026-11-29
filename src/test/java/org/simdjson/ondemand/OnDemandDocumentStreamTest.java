@@ -509,7 +509,17 @@ class OnDemandDocumentStreamTest {
                         break;
                     }
                 }
-                assertTrue(valueAtEnd, "input: " + c[1] + " (" + c[0] + ")");
+                if (c[0] == StreamFormat.JSON_SEQUENCE && ((String) c[1]).charAt(0) == '\u001e') {
+                    // Since #3122 the last JSON-sequence batch runs generic boundary detection,
+                    // so a record truncated by the end of the input never reaches stage 2: this
+                    // row yields no token at the end of the input at all, and the whole tail of
+                    // the cut record shows up in truncatedBytes(). (Upstream keeps walking this
+                    // row under C++ error-guards; the JVM pin asserts the corrected outcome.)
+                    assertFalse(valueAtEnd, "input: " + c[1] + " (" + c[0] + ")");
+                    assertTrue(stream.truncatedBytes() > 0, "tail truncated for " + c[1]);
+                } else {
+                    assertTrue(valueAtEnd, "input: " + c[1] + " (" + c[0] + ")");
+                }
             }
         }
     }
@@ -750,6 +760,47 @@ class OnDemandDocumentStreamTest {
                 assertEquals(docs, counter, "DOM documents for " + c[0]);
                 assertEquals(truncated, stream.truncatedBytes(), "DOM truncatedBytes for " + c[0]);
             }
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code json_sequence_truncated_last_record}
+     * (ondemand_document_stream_tests.cpp): the padding may hold anything — here digits.
+     * A final JSON-sequence record truncated by the end of the input must not be handed
+     * to stage 2 as if it were complete, because its cut number would consume those
+     * padding digits ({@code \u001e[1} parsing as {@code [1000...]}). Leave it to
+     * truncatedBytes(), as streaming_final does. Checked on both backends.
+     */
+    @Test
+    void jsonSequenceTruncatedLastRecord() {
+        byte[] json = "\u001e[5]\n\u001e[1".getBytes(StandardCharsets.UTF_8);
+        byte[] buffer = java.util.Arrays.copyOf(json,
+                json.length + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING);
+        java.util.Arrays.fill(buffer, json.length, buffer.length, (byte) '0');
+        java.lang.foreign.MemorySegment segment = java.lang.foreign.MemorySegment.ofArray(buffer);
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocumentStream stream = parser.iterateMany(
+                    new org.simdjson.PaddedStringView(segment, json.length, buffer.length),
+                    1000, StreamFormat.JSON_SEQUENCE);
+            java.util.Iterator<OnDemandDocument> it = stream.iterator();
+            assertTrue(it.hasNext(), "first document");
+            assertEquals(5L, it.next().getArray().iterator().next().getInt64());
+            assertFalse(it.hasNext(), "the truncated record must not reach stage 2");
+            assertEquals(2L, stream.truncatedBytes(), "truncated '\u001e[1'");
+        }
+        try (org.simdjson.dom.DomParser parser = new org.simdjson.dom.DomParser()) {
+            org.simdjson.dom.DomDocumentStream stream = parser.parseMany(
+                    new org.simdjson.PaddedStringView(segment, json.length, buffer.length),
+                    1000, StreamFormat.JSON_SEQUENCE);
+            int counter = 0;
+            long x = -1;
+            for (org.simdjson.dom.DomElement doc : stream) {
+                x = doc.at(0).getInt64();
+                counter++;
+            }
+            assertEquals(1, counter, "documents");
+            assertEquals(5L, x);
+            assertEquals(2L, stream.truncatedBytes(), "truncated '\u001e[1'");
         }
     }
 
