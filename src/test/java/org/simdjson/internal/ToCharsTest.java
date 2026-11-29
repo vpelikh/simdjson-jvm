@@ -45,6 +45,72 @@ class ToCharsTest {
         assertEquals("prefix:" + value, builder.toString());
     }
 
+    // The C++ digit generator, originally a Dragonbox port, was replaced with a
+    // port of Zmij claiming byte-identical output; append_double_formatting pins
+    // its exact text at every layout boundary, subnormals, extreme exponents, signed
+    // zero and the 2^53 integer limit. This backend emits Java-canonical notation
+    // rather than printf("%g") style, so every case is pinned twice over: the exact
+    // JVM text, and the proof that the upstream C++ text denotes the identical double
+    // (all 34 cases agree in their shortest round-trip digits modulo that documented
+    // notation deviation). The single exception is Double.MIN_VALUE: upstream prints
+    // "5e-324", while Java's one-digit/two-digit disambiguation canonicalizes it to
+    // "4.9E-324" — both round-trip to the same bits.
+    // Mirrors C++ append_double_formatting.
+    @Test void upstreamAppendDoubleFormattingCases() {
+        String[][] cases = {
+            {"0.0", "0.0", "0.0"},
+            {"-0.0", "-0.0", "-0.0"},
+            {"1.0", "1.0", "1.0"},
+            {"-1.5", "-1.5", "-1.5"},
+            {"0.1", "0.1", "0.1"},
+            {"0.3", "0.3", "0.3"},
+            {"0.5", "0.5", "0.5"},
+            {"4.35", "4.35", "4.35"},
+            {"40.1", "40.1", "40.1"},
+            {"100.0", "100.0", "100.0"},
+            {"-123.456", "-123.456", "-123.456"},
+            {"1.0 / 3.0", "0.3333333333333333", "0.3333333333333333"},
+            {"123456789.0", "123456789.0", "1.23456789E8"},
+            {"1e14", "100000000000000.0", "1.0E14"},
+            {"123456789012345.6", "123456789012345.6", "1.234567890123456E14"},
+            {"999999999999999.9", "999999999999999.9", "9.999999999999999E14"},
+            {"1e15", "1e+15", "1.0E15"},
+            {"1.5e15", "1.5e+15", "1.5E15"},
+            {"9007199254740993.0", "9.007199254740992e+15", "9.007199254740992E15"},
+            {"1e16", "1e+16", "1.0E16"},
+            {"1e21", "1e+21", "1.0E21"},
+            {"1e23", "1e+23", "1.0E23"},
+            {"0.001", "0.001", "0.001"},
+            {"0.0001", "0.0001", "1.0E-4"},
+            {"0.00012345", "0.00012345", "1.2345E-4"},
+            {"1e-5", "1e-05", "1.0E-5"},
+            {"1.5e-7", "1.5e-07", "1.5E-7"},
+            {"1e100", "1e+100", "1.0E100"},
+            {"1e-100", "1e-100", "1.0E-100"},
+            {"1.2345678901234567e-300", "1.2345678901234568e-300", "1.2345678901234568E-300"},
+            {"2.2250738585072014e-308", "2.2250738585072014e-308", "2.2250738585072014E-308"},
+            {"2.225073858507201e-308", "2.225073858507201e-308", "2.225073858507201E-308"},
+            {"5e-324", "5e-324", "4.9E-324"},
+            {"1.7976931348623157e308", "1.7976931348623157e+308", "1.7976931348623157E308"},
+        };
+        for (String[] c : cases) {
+            double value = c[0].equals("1.0 / 3.0") ? (1.0 / 3.0) : Double.parseDouble(c[0]);
+            long bits = Double.doubleToRawLongBits(value);
+            assertEquals(c[2], ToChars.toChars(value), c[0]);
+            // Both spellings denote exactly this double.
+            assertEquals(bits, Double.doubleToRawLongBits(Double.parseDouble(c[2])), c[0]);
+            assertEquals(bits, Double.doubleToRawLongBits(Double.parseDouble(c[1])), c[0]);
+            // Same shortest significant digits, modulo the exponent notation deviation.
+            boolean sameDigits = new BigDecimal(c[2]).stripTrailingZeros()
+                    .compareTo(new BigDecimal(c[1]).stripTrailingZeros()) == 0;
+            if (c[0].equals("5e-324")) {
+                assertFalse(sameDigits, "Java resolves MIN_VALUE to two digits, C++ to one");
+            } else {
+                assertTrue(sameDigits, c[0] + ": cpp=" + c[1] + " jvm=" + c[2]);
+            }
+        }
+    }
+
     @Test void specialValuesAndNotationBoundaries() {
         for (double value : new double[]{0.0, -0.0, Double.NaN, Double.POSITIVE_INFINITY,
                 Double.NEGATIVE_INFINITY, Double.MIN_VALUE, Double.MIN_NORMAL, Double.MAX_VALUE,
