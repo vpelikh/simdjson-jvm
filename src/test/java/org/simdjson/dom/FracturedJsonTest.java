@@ -913,6 +913,63 @@ class FracturedJsonTest {
         assertSameContent(json, formatted);
     }
 
+    // Without comma or colon padding, an inline container takes one column less
+    // per separator. The analyzer used to count ", " and ": " regardless, so a
+    // container that fit on a line was expanded, and table cells holding inline
+    // containers were padded to the wrong width.
+    // Mirrors C++ no_padding_counted_in_length_test.
+    @Test
+    void noPaddingCountedInLength() {
+        // 17 columns wide.
+        String numbers = "[1,2,3,4,5,6,7,8]";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(17);
+        opts.setCommaPadding(false);
+        assertEquals("[1,2,3,4,5,6,7,8]", FracturedJson.fracturedJson(parse(numbers), opts));
+
+        String json = "{\"a\":1,\"b\":2,\"c\":3}";
+        // 21 columns wide.
+        FracturedJsonOptions colonless = new FracturedJsonOptions();
+        colonless.setMaxTotalLineLength(21);
+        colonless.setColonPadding(false);
+        assertEquals("{\"a\":1, \"b\":2, \"c\":3}", FracturedJson.fracturedJson(parse(json), colonless));
+
+        // 22 columns wide.
+        FracturedJsonOptions commasless = new FracturedJsonOptions();
+        commasless.setMaxTotalLineLength(22);
+        commasless.setCommaPadding(false);
+        assertEquals("{\"a\": 1,\"b\": 2,\"c\": 3}", FracturedJson.fracturedJson(parse(json), commasless));
+
+        // Rows whose inline-container cells must be padded to the width they really have.
+        String arrays = "[{\"a\":[1,2,3],\"b\":1},{\"a\":\"xxxxxxx\",\"b\":2},{\"a\":null,\"b\":3}]";
+        FracturedJsonOptions arrayCells = new FracturedJsonOptions();
+        arrayCells.setMaxTotalLineLength(30);
+        arrayCells.setCommaPadding(false);
+        String formattedArrays = FracturedJson.fracturedJson(parse(arrays), arrayCells);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\": [1,2,3],  \"b\": 1},\n"
+                        + "    {\"a\": \"xxxxxxx\",\"b\": 2},\n"
+                        + "    {\"a\": null,     \"b\": 3}\n"
+                        + "]",
+                formattedArrays);
+        assertSameContent(arrays, formattedArrays);
+
+        String objects = "[{\"a\":{\"x\":1},\"b\":1},{\"a\":\"xxxxxxx\",\"b\":2},{\"a\":null,\"b\":3}]";
+        FracturedJsonOptions objectCells = new FracturedJsonOptions();
+        objectCells.setMaxTotalLineLength(30);
+        objectCells.setColonPadding(false);
+        String formattedObjects = FracturedJson.fracturedJson(parse(objects), objectCells);
+        assertEquals(
+                "[\n"
+                        + "    {\"a\":{\"x\":1},   \"b\":1},\n"
+                        + "    {\"a\":\"xxxxxxx\", \"b\":2},\n"
+                        + "    {\"a\":null,      \"b\":3}\n"
+                        + "]",
+                formattedObjects);
+        assertSameContent(objects, formattedObjects);
+    }
+
     @Test
     void emptyContainers() {
         assertEquals("[]", FracturedJson.fracturedJson(parse("[]")));

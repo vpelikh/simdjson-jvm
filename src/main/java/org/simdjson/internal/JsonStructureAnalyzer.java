@@ -206,7 +206,10 @@ public final class JsonStructureAnalyzer {
 
         for (DomElement child : arr) {
             if (!first) {
-                metrics.estimatedInlineLen += 2; // ", "
+                // ", " or "," depending on comma_padding; always counting the
+                // space expanded inline containers that really fit (C++
+                // structure_analyzer::analyze_array).
+                metrics.estimatedInlineLen += currentOpts.isCommaPadding() ? 2 : 1;
             }
             first = false;
 
@@ -254,12 +257,15 @@ public final class JsonStructureAnalyzer {
 
         for (KeyValuePair field : obj) {
             if (!first) {
-                metrics.estimatedInlineLen += 2; // ", "
+                // ", " or "," depending on comma_padding (C++
+                // structure_analyzer::analyze_object).
+                metrics.estimatedInlineLen += currentOpts.isCommaPadding() ? 2 : 1;
             }
             first = false;
 
-            // Key length: quotes + key + colon + space
-            metrics.estimatedInlineLen += estimateStringLength(field.key()) + 2;
+            // Key length: quotes + key + colon (+ space when colon padding is on)
+            metrics.estimatedInlineLen += estimateStringLength(field.key())
+                    + (currentOpts.isColonPadding() ? 2 : 1);
 
             ElementMetrics childMetrics = analyzeElement(field.value(), depth + 1);
             metrics.estimatedInlineLen += childMetrics.estimatedInlineLen;
