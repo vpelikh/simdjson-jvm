@@ -61,13 +61,30 @@ public final class FracturedFormatter {
     // Layout hooks
     // ------------------------------------------------------------------
 
-    /** CRTP hook: print a newline (context-aware). */
+    /**
+     * CRTP hook: print a newline (context-aware).
+     *
+     * <p>Mirrors C++ {@code fractured_formatter::print_newline}
+     * ({@code dom/fractured_json-inl.h}): like the reference FracturedJson
+     * implementation, a line never ends with white space, so the alignment
+     * padding is trimmed before the newline is written.
+     */
     public void printNewline() {
         if (currentLayout == LayoutMode.SINGLE_LINE) {
             return; // No newlines in inline mode
         }
+        // The padding that aligns a value in a column is only needed when
+        // something follows it on the same line.
+        trimTrailingSpaces();
         oneChar('\n');
         currentLineLength = 0;
+    }
+
+    /** Drops the space characters at the end of the buffer, if any. */
+    private void trimTrailingSpaces() {
+        while (buffer.length() > 0 && buffer.charAt(buffer.length() - 1) == ' ') {
+            buffer.setLength(buffer.length() - 1);
+        }
     }
 
     /** CRTP hook: print indentation. */

@@ -83,6 +83,29 @@ class FracturedFormatterTest {
         assertEquals("[\n        1]", f.str());
     }
 
+    // Mirrors the buffer.trim_trailing_spaces() call in C++
+    // fractured_formatter::print_newline: alignment padding must not be left at
+    // the end of a line.
+    @Test
+    void newlineTrimsAlignmentPadding() {
+        FracturedFormatter f = formatter();
+        f.oneChar('5');
+        f.printSpace();
+        f.printSpace();
+        f.printNewline();
+        f.oneChar(']');
+        assertEquals("5\n]", f.str());
+
+        // Inline mode has no line ends: the same padding stays where it is.
+        FracturedFormatter inline = formatter();
+        inline.setLayoutMode(LayoutMode.SINGLE_LINE);
+        inline.oneChar('5');
+        inline.printSpace();
+        inline.printNewline();
+        inline.oneChar(']');
+        assertEquals("5 ]", inline.str());
+    }
+
     @Test
     void newlineSuppressedInSingleLineMode() {
         FracturedFormatter f = formatter();

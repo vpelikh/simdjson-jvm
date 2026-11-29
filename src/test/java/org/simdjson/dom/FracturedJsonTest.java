@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -338,7 +339,7 @@ class FracturedJsonTest {
                 "[\n"
                         + "    1    , 10   , 4    , 10   , 10   ,\n"
                         + "    10   , 10   , 10   , 10   , 1.111,\n"
-                        + "    null \n"
+                        + "    null\n"
                         + "]",
                 FracturedJson.fracturedJson(parse("[1, 10, 4, 10, 10, 10, 10, 10, 10, 1.111, null]"), numbers));
 
@@ -639,6 +640,51 @@ class FracturedJsonTest {
                         + "]",
                 formattedTable);
         assertSameContent(table, formattedTable);
+    }
+
+    // The padding that aligns a value in a column must not be left at the end of
+    // a line. The last value of a uniform scalar array used to be padded to the
+    // column width, which left trailing white space before the closing bracket.
+    // Mirrors C++ no_trailing_whitespace_test.
+    @Test
+    void noTrailingWhitespace() {
+        // Table of scalars.
+        String json = "[1,22222222222222,3,4444]";
+        FracturedJsonOptions opts = new FracturedJsonOptions();
+        opts.setMaxTotalLineLength(20);
+        opts.setEnableCompactMultiline(false);
+        String formatted = FracturedJson.fracturedJson(parse(json), opts);
+        assertEquals(
+                "[\n"
+                        + "    1             ,\n"
+                        + "    22222222222222,\n"
+                        + "    3             ,\n"
+                        + "    4444\n"
+                        + "]",
+                formatted);
+        assertSameContent(json, formatted);
+        // Reformatting the result is stable.
+        assertEquals(formatted, FracturedJson.fracturedJson(parse(formatted), opts));
+
+        // Aligned compact multiline array of scalars.
+        String packed = "[1,2222222,3,444444,5]";
+        FracturedJsonOptions compact = new FracturedJsonOptions();
+        compact.setMaxTotalLineLength(24);
+        compact.setMinCompactArrayRowItems(2);
+        String formattedCompact = FracturedJson.fracturedJson(parse(packed), compact);
+        assertEquals(
+                "[\n"
+                        + "    1      , 2222222,\n"
+                        + "    3      , 444444 ,\n"
+                        + "    5\n"
+                        + "]",
+                formattedCompact);
+        assertSameContent(packed, formattedCompact);
+        assertEquals(formattedCompact,
+                FracturedJson.fracturedJson(parse(formattedCompact), compact));
+
+        assertFalse(formatted.matches("(?s).* \\n.*"), "lines must not end with alignment padding");
+        assertFalse(formattedCompact.matches("(?s).* \\n.*"), "lines must not end with alignment padding");
     }
 
     @Test
