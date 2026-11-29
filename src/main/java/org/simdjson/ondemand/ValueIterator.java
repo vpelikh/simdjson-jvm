@@ -535,6 +535,23 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
         return ErrorCode.SUCCESS;
     }
 
+    /**
+     * Whether {@code actualKey}, the key we just read along with its colon, equals {@code key}.
+     * Unlike {@link RawJsonString#unsafeIsEqual(byte[])}, key may hold unescaped quotes: the
+     * colon {@code fieldValue()} just checked bounds the match, so a lookup key running past
+     * the quote closing the raw key cannot swallow the JSON after it. Port of the C++
+     * {@code value_iterator::key_matches}.
+     *
+     * <p>No compile-time analogue of C++ {@code is_known_free_from_quote} exists here (no
+     * constant folding of literal scans in Java), so every needle takes the colon-bounded
+     * comparison, which agrees with the plain one whenever the needle holds no quote.
+     */
+    private boolean keyMatches(RawJsonString actualKey, byte[] key) {
+        // The colon we just checked bounds actual_key: peek(-1) is the structural index of
+        // that ':' token, whose bytes no match of key against the raw key may run past.
+        return actualKey.unsafeIsEqualKey(key, jsonIter.peek(-1));
+    }
+
     /** A child iterator at the next depth. */
     ValueIterator child() {
         return new ValueIterator(jsonIter, depth + 1, jsonIter.position());
@@ -933,7 +950,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
-            if (actualKey.unsafeIsEqual(key)) {
+            if (keyMatches(actualKey, key)) {
                 return true;
             }
             // No match: skip the value and see if , or } is next.
@@ -990,7 +1007,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
-            if (actualKey.unsafeIsEqual(key)) {
+            if (keyMatches(actualKey, key)) {
                 return true;
             }
             error = skipChild();
@@ -1011,7 +1028,7 @@ record ValueIterator(JsonIterator jsonIter, int depth, int startPosition) {
             if (error != ErrorCode.SUCCESS) {
                 throw new SimdjsonError(error);
             }
-            if (actualKey.unsafeIsEqual(key)) {
+            if (keyMatches(actualKey, key)) {
                 return true;
             }
             error = skipChild();

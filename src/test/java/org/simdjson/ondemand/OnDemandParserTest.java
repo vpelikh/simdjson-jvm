@@ -696,6 +696,138 @@ class OnDemandParserTest {
         }
     }
 
+    /**
+     * Mirrors upstream {@code key_string_tests::key_with_unescaped_quote}: a lookup key
+     * holding an unescaped quote equals a raw key plus the JSON written after it, but no key
+     * can hold such a quote, so every lookup lane must report NO_SUCH_FIELD. The colon
+     * checked while walking the field bounds the match instead of a quote search (C++
+     * {@code raw_json_string::unsafe_is_equal_key}).
+     */
+    @Test
+    void keyWithUnescapedQuoteDoesNotMatchTheJsonAfterIt() {
+        String json = "{\"a\":1,\"token\":\"s3cr3t\"}";
+        // Ends right before the quote that opens the value of "token".
+        String target = "token\":";
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc0 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc0.findField(target)).error());
+            OnDemandDocument doc1 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc1.findFieldUnordered(target)).error());
+            OnDemandDocument doc2 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc2.atKey(target)).error());
+            OnDemandDocument doc3 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc3.atPointer("/token\":")).error());
+            OnDemandDocument doc4 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc4.atPath("$.token\":")).error());
+            OnDemandDocument doc5 = parser.iterate(json);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class,
+                            () -> doc5.atKey("a\":1,\"token")).error());
+            OnDemandDocument doc6 = parser.iterate(json);
+            assertEquals("s3cr3t", doc6.atKey("token").getString());
+            // The same with the quote first, against an empty key.
+            String emptyKey = "{\"\":\"x\"}";
+            OnDemandDocument doc7 = parser.iterate(emptyKey);
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc7.atKey("\":")).error());
+            OnDemandDocument doc8 = parser.iterate(emptyKey);
+            assertEquals("x", doc8.atKey("").getString());
+            // A key holding an escaped quote still matches its raw form.
+            String escaped = "{\"a\\\"b\":3}";
+            OnDemandDocument doc9 = parser.iterate(escaped);
+            assertEquals(3L, doc9.atKey("a\\\"b").getInt64());
+            // unsafe_is_equal and operator== still require a target free from unescaped
+            // quotes: only the is_equal checks bound the walk on their own (upstream loops
+            // over the object's fields asserting both flavours reject the runaway target).
+            OnDemandDocument doc10 = parser.iterate(json);
+            int seenFields = 0;
+            for (OnDemandField f : doc10.getObject()) {
+                RawJsonString key = f.key();
+                assertFalse(key.isEqual(target),
+                        () -> "is_equal matched a target holding a quote for <" + key + ">");
+                assertFalse(key.isEqual(target.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        () -> "is_equal(byte[]) matched a target holding a quote");
+                seenFields++;
+            }
+            assertEquals(2, seenFields);
+        }
+    }
+
+    /**
+     * Mirrors upstream {@code key_string_tests::key_with_unescaped_quote_and_whitespace}:
+     * whitespace may separate a key from its colon; lookups must still find the real keys
+     * and still reject targets running past the key into its colon.
+     */
+    @Test
+    void whitespaceBeforeColonStillBoundsKeyLookups() {
+        String json = "{\"a\" :1, \"token\" \t\n: \"s3cr3t\", \"b\\\"\" : 2 }";
+        String[] bad = {"token\" \t\n: ", "token\" \t\n:", "token\"", "a\" :1, ",
+                        "b\\\"\" : ", "b\\"};
+        try (OnDemandParser parser = new OnDemandParser()) {
+            for (String target : bad) {
+                OnDemandDocument d1 = parser.iterate(json);
+                assertEquals(ErrorCode.NO_SUCH_FIELD,
+                        assertThrows(SimdjsonError.class, () -> d1.findField(target)).error(),
+                        () -> "findField accepted <" + target + ">");
+                OnDemandDocument d2 = parser.iterate(json);
+                assertEquals(ErrorCode.NO_SUCH_FIELD,
+                        assertThrows(SimdjsonError.class, () -> d2.findFieldUnordered(target)).error(),
+                        () -> "findFieldUnordered accepted <" + target + ">");
+                OnDemandDocument d3 = parser.iterate(json);
+                assertEquals(ErrorCode.NO_SUCH_FIELD,
+                        assertThrows(SimdjsonError.class, () -> d3.atKey(target)).error(),
+                        () -> "atKey accepted <" + target + ">");
+            }
+            String a = "a";
+            String token = "token";
+            String b = "b\\\"";
+            OnDemandDocument doc = parser.iterate(json);
+            assertEquals(1L, doc.findField(a).getInt64());
+            assertEquals("s3cr3t", doc.findField(token).getString());
+            assertEquals(2L, doc.findField(b).getInt64());
+            // Out of order: find_field_unordered wraps around to the first fields.
+            OnDemandDocument doc2 = parser.iterate(json);
+            assertEquals(2L, doc2.findFieldUnordered(b).getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class,
+                            () -> doc2.findFieldUnordered("token\" \t\n: ")).error());
+            assertEquals("s3cr3t", doc2.findFieldUnordered(token).getString());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class,
+                            () -> doc2.findFieldUnordered("a\" :1, ")).error());
+            assertEquals(1L, doc2.findFieldUnordered(a).getInt64());
+        }
+    }
+
+    /**
+     * Mirrors upstream {@code key_string_tests::long_key_with_unescaped_quote}: keys longer
+     * than {@code SIMDJSON_PADDING} go through the quote-stopping comparison
+     * ({@code is_equal}), never the padded fixed-window one.
+     */
+    @Test
+    void longKeysFallBackToTheQuoteStoppingComparison() {
+        String longKey = "k".repeat(100);
+        String json = "{\"" + longKey + "\":\"v\",\"" + longKey + "x\" : \"w\"}";
+        try (OnDemandParser parser = new OnDemandParser()) {
+            String[] bad = {longKey + "\":", longKey + "x\" : ", longKey + "\""};
+            for (String target : bad) {
+                OnDemandDocument doc = parser.iterate(json);
+                assertEquals(ErrorCode.NO_SUCH_FIELD,
+                        assertThrows(SimdjsonError.class,
+                                () -> doc.findFieldUnordered(target)).error(),
+                        () -> "long target <" + target + "> was accepted");
+            }
+            OnDemandDocument doc = parser.iterate(json);
+            assertEquals("w", doc.findFieldUnordered(longKey + "x").getString());
+            assertEquals("v", doc.findFieldUnordered(longKey).getString());
+        }
+    }
+
     // ------------------------------------------------------------------ root number scratch spans
     //
     // Mirrors upstream root_number_trailing_whitespace / root_number_stream_delimiters from

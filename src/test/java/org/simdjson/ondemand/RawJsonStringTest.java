@@ -7,6 +7,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -117,5 +118,54 @@ class RawJsonStringTest {
         assertFalse(raw(slashes(1) + "\"admin").unsafeIsEqual(slashes(1)));
         assertTrue(raw(slashes(2)).unsafeIsEqual(slashes(2)));
         assertFalse(raw("x" + slashes(3)).unsafeIsEqual("x" + slashes(3)));
+    }
+
+    // Mirrors upstream misc_tests::issue2322: a quote in
+    // first position now counts as unescaped, so `"hello\"`, a lone `"` and `":1,` all fail the
+    // free-from-quote check.
+
+    @Test
+    void isFreeFromUnescapedQuoteMatchesUpstreamExamples() {
+        String[] inputs = {"\"hello", "\\\"hello", "\"hello\\\"", "\"", "\":1,",
+                           "\"hel\\\"lo\"", "\"hel\\\\lo\"",
+                           "\\\"hel\\\\\\\"lo\\\"", "\\\\\"hel\\\\\\\"lo\\\""};
+        boolean[] expected = {false, true, false, false, false, false, false, true, false};
+        for (int i = 0; i < inputs.length; i++) {
+            String input = inputs[i];
+            boolean expectedAt = expected[i];
+            assertEquals(expectedAt,
+                    RawJsonString.isFreeFromUnescapedQuote(input.getBytes(StandardCharsets.UTF_8)),
+                    () -> "byte[] check wrong for <" + input + ">");
+            assertEquals(expectedAt, RawJsonString.isFreeFromUnescapedQuote(input),
+                    () -> "String check wrong for <" + input + ">");
+        }
+    }
+
+    // The colon-bounded key comparison of unsafe_is_equal_key:
+    // over {"a":1,"token":"s3cr3t"}, the needle token": runs past the quote closing the raw
+    // key, past the colon, so it must never match, while the real key matches through both
+    // the tight and the whitespace-padded colon layouts.
+
+    @Test
+    void colonBoundedComparisonRejectsRunawayNeedles() {
+        byte[] json = "{\"a\" :1,\"token\":\"s3cr3t\"}".getBytes(StandardCharsets.UTF_8);
+        MemorySegment seg = MemorySegment.ofArray(new byte[json.length + 64]);
+        MemorySegment.copy(MemorySegment.ofArray(json), 0, seg, 0, json.length);
+        String text = new String(json, StandardCharsets.UTF_8);
+        int tokenKey = text.indexOf("\"token\"") + 1;   // just after the opening quote
+        int tokenColon = text.indexOf(':', tokenKey);
+        int aKey = text.indexOf("\"a\"") + 1;
+        int aColon = text.indexOf(':', aKey);           // separated by one space
+
+        RawJsonString token = new RawJsonString(seg, tokenKey);
+        assertTrue(token.unsafeIsEqualKey("token".getBytes(StandardCharsets.UTF_8), tokenColon));
+        // Ends right before the quote that opens the value of "token": runs past the colon.
+        assertFalse(token.unsafeIsEqualKey("token\":".getBytes(StandardCharsets.UTF_8), tokenColon));
+        assertFalse(token.unsafeIsEqualKey("token\":\"s3cr3t\"".getBytes(StandardCharsets.UTF_8),
+                tokenColon));
+        // Whitespace between the closing quote and the colon still accepts the exact key.
+        RawJsonString a = new RawJsonString(seg, aKey);
+        assertTrue(a.unsafeIsEqualKey("a".getBytes(StandardCharsets.UTF_8), aColon));
+        assertFalse(a.unsafeIsEqualKey("a\" :1,".getBytes(StandardCharsets.UTF_8), aColon));
     }
 }
