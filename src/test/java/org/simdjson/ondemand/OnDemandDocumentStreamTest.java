@@ -705,4 +705,51 @@ class OnDemandDocumentStreamTest {
             }
         }
     }
+
+    /**
+     * Mirror of the C++ {@code json_sequence_string_record_at_batch_end}
+     * (ondemand_document_stream_tests.cpp): in RFC 7464 form a string record starts right after
+     * its RS ({@code \x1e"abc"...}). The scanner reads RS as a scalar byte, so it indexes the RS
+     * and not the quote that follows it; when such a batch ends inside the string, dropping the
+     * last structural index must keep that RS, or the whole batch looks like one unfinished
+     * record and the stream reports CAPACITY although every record fits. A batch that ends
+     * inside such a string must stop before its RS. Checked on both backends, as upstream does.
+     */
+    @Test
+    void jsonSequenceStringRecordAtBatchEnd() {
+        // {json, batch size, expected documents, expected truncated bytes}
+        Object[][] cases = {
+            {"\u001e[1,2,3,4,5,6,7,8]\n\u001e\"abcdefghij\"\n", 24L, 2, 0L},
+            {"\u001e[1,2,3,4,5,6,7,8]\n\u001e\u001e\"abcdefghij\"\n", 24L, 2, 0L},
+            {"\u001e1\n\u001e2\n\u001e\"abc", 1_000_000L, 2, 4L},
+        };
+        for (Object[] c : cases) {
+            byte[] json = ((String) c[0]).getBytes(StandardCharsets.UTF_8);
+            long batchSize = (Long) c[1];
+            int docs = (Integer) c[2];
+            long truncated = (Long) c[3];
+            try (OnDemandParser parser = new OnDemandParser()) {
+                OnDemandDocumentStream stream =
+                        parser.iterateMany(json, batchSize, StreamFormat.JSON_SEQUENCE);
+                int counter = 0;
+                for (OnDemandDocument ignored : stream) {
+                    assertEquals(ErrorCode.SUCCESS, stream.error(), "OD error for " + c[0]);
+                    counter++;
+                }
+                assertEquals(docs, counter, "OD documents for " + c[0]);
+                assertEquals(truncated, stream.truncatedBytes(), "OD truncatedBytes for " + c[0]);
+            }
+            try (org.simdjson.dom.DomParser parser = new org.simdjson.dom.DomParser()) {
+                org.simdjson.dom.DomDocumentStream stream =
+                        parser.parseMany(json, batchSize, StreamFormat.JSON_SEQUENCE);
+                int counter = 0;
+                for (org.simdjson.dom.DomElement ignored : stream) {
+                    assertEquals(ErrorCode.SUCCESS, stream.error(), "DOM error for " + c[0]);
+                    counter++;
+                }
+                assertEquals(docs, counter, "DOM documents for " + c[0]);
+                assertEquals(truncated, stream.truncatedBytes(), "DOM truncatedBytes for " + c[0]);
+            }
+        }
+    }
 }

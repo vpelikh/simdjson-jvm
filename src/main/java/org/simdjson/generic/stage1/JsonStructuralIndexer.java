@@ -9,6 +9,7 @@ import org.simdjson.vector.Simd8x64;
 import jdk.incubator.vector.ByteVector;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 
 /**
  * Finds the important bits of JSON in 64-byte blocks and adds them to the structural
@@ -153,6 +154,34 @@ public final class JsonStructuralIndexer {
     private long prevScalar;
 
     /**
+     * Drops the unclosed string that ends a json_sequence batch and leaves its start in
+     * structural indexes {@code [n]}. The last index is its opening quote, unless the quote
+     * directly follows an RS: the scanner reads RS as a scalar byte, so it indexes the RS and
+     * not the quote. Keep the RS. Port of the C++ {@code drop_json_sequence_unclosed_string}
+     * ({@code json_structural_indexer.h}).
+     *
+     * @param buf     the JSON buffer
+     * @param indexer the bit indexer holding the structural indexes
+     * @param n       the current number of structural indexes
+     * @param len     the length of the current batch buffer
+     * @return the number of structural indexes to keep: {@code n - 1} when the dropped entry was
+     *         the opening quote, else {@code n} with the quote position written into slot
+     *         {@code n} (the scan bound the caller reads back)
+     */
+    private static long dropJsonSequenceUnclosedString(MemorySegment buf, BitIndexer indexer,
+                                                       long n, long len) {
+        long quote = indexer.readAt((int) (n - 1));
+        if (buf.get(ValueLayout.JAVA_BYTE, quote) == '"') {
+            return n - 1;
+        }
+        while (quote < len && buf.get(ValueLayout.JAVA_BYTE, quote) != '"') {
+            quote++;
+        }
+        indexer.writeAt((int) n, quote);
+        return n;
+    }
+
+    /**
      * Finish the index scan: write the final iteration's structurals, validate the scanner
      * and UTF-8 state, install padding sentinels, and (for streaming) truncate to complete
      * documents.
@@ -261,7 +290,7 @@ public final class JsonStructuralIndexer {
         } else if (partial == Stage1Mode.JSON_SEQUENCE_PARTIAL) {
             // RFC 7464: use RS positions for batch boundaries.
             if (haveUnclosedString) {
-                finalN--;
+                finalN = dropJsonSequenceUnclosedString(buf, indexer, finalN, len);
                 if (finalN == 0) {
                     return ErrorCode.CAPACITY;
                 }
@@ -295,7 +324,7 @@ public final class JsonStructuralIndexer {
             // RFC 7464: final batch, last document extends to EOF.
             // A discarded unclosed string caps how far the filter may scan.
             if (haveUnclosedString) {
-                finalN--;
+                finalN = dropJsonSequenceUnclosedString(buf, indexer, finalN, len);
             }
             long scanLen = haveUnclosedString ? indexer.readAt((int) finalN) : len;
             finalN = FindNextDocumentIndex.findNextDocumentIndexJsonSequence(
