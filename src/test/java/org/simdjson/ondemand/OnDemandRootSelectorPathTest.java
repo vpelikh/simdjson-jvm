@@ -73,4 +73,29 @@ class OnDemandRootSelectorPathTest {
                     assertThrows(SimdjsonError.class, () -> arr.atPath("")).error());
         }
     }
+
+    @Test
+    void rootSelectorChainLegsMirrorUpstreamCases() {
+        // Mirrors ondemand json_path_tests.root_selector_on_value from simdjson 4102edf:
+        // doc.at_path("$.a") → value.at_path("$") renders the same subtree, chained queries keep
+        // resolving, scalars answer "$" with themselves, and non-selector garbage on a scalar
+        // stays INVALID_JSON_POINTER.
+        String json = "{\"a\":{\"b\":[1,2]},\"n\":7}";
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocument doc = parser.iterate(json);
+            OnDemandValue val = doc.atPath("$.a");
+            OnDemandValue self = val.atPath("$");
+            assertEquals("{\"b\":[1,2]}",
+                    self.toJsonString().replaceAll("\\s+", ""),
+                    "the receiver renders its own subtree");
+            assertEquals(2L, doc.atPath("$.a").atPath("$").atPath("$.b[1]").getInt64(),
+                    "chained selectors resolve through the receiver");
+            assertEquals(7L, doc.atPath("$.n").atPath("$").getInt64(),
+                    "a scalar answers $ with itself");
+            OnDemandValue scalar = doc.atPath("$.n");
+            assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                    assertThrows(SimdjsonError.class, () -> scalar.atPath("$.x")).error(),
+                    "non-selector garbage on a scalar stays invalid");
+        }
+    }
 }
