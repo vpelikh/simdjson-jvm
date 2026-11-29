@@ -532,11 +532,20 @@ public record OnDemandValue(ValueIterator iter) {
     /**
      * Get the value associated with the given JSONPath expression.
      *
+     * <p>{@code "$"} is the root selector and yields this very value, mirroring the {@code
+     * value::at_path} short-circuit ({@code value::at_pointer("")} already returns this
+     * value). Objects and arrays reached through this value keep rejecting the selector,
+     * matching their {@code at_pointer("")} behaviour pinned by the container-side guard.
+     *
      * @param jsonPath the JSONPath expression
      * @return the pointed-to value
      * @throws SimdjsonError if the path is invalid
      */
     public OnDemandValue atPath(String jsonPath) {
+        // The root selector addresses the receiver itself (C++ value::at_path).
+        if (jsonPath.equals("$")) {
+            return this;
+        }
         if (jsonPath.isEmpty()) {
             throw new SimdjsonError(ErrorCode.INVALID_JSON_POINTER);
         }
