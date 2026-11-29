@@ -17,7 +17,10 @@ public final class JsonPathUtil {
      * Port of {@code internal::json_path_to_pointer_conversion}. Converts a JSONPath
      * expression (optionally starting with {@code $}) into the equivalent RFC 6901 JSON
      * pointer. {@code ~}, {@code /} and {@code .}/{@code []} separators are escaped per RFC
-     * 6901.
+     * 6901. A bracket-quoted key ({@code ['key']}, {@code ["key"]}) is the key without its
+     * quotes, as {@link #getNextKeyAndJsonPath} already read it for the wildcard lane
+     * (upstream PR #3038); the closing quote must be followed directly by {@code ]}, and a
+     * quoted key missing either stays invalid.
      *
      * @param jsonPath the JSONPath expression
      * @return the equivalent JSON pointer, or {@code null} if the path is not a valid
@@ -38,20 +41,20 @@ public final class JsonPathUtil {
                 result.append('/');
             } else if (c == '[') {
                 i++; // move past the '['
-                int keyStart = i;
-                while (i < jsonPath.length() && jsonPath.charAt(i) != ']') {
+                // A bracket-quoted key (['key'] or ["key"]) is the key without its quotes,
+                // as in getNextKeyAndJsonPath(). It runs up to the matching quote, which the
+                // ']' must follow directly; a quoted key missing its closing quote or ] is
+                // invalid rather than a literal spelling with quotes (upstream PR #3038).
+                char quote = 0;
+                if (i < jsonPath.length()
+                        && (jsonPath.charAt(i) == '\'' || jsonPath.charAt(i) == '"')) {
+                    quote = jsonPath.charAt(i);
                     i++;
                 }
-                if (i == jsonPath.length() || jsonPath.charAt(i) != ']') {
-                    return null; // unmatched '['
-                }
-                // Copy the bracketed content verbatim (only escaping ~ and /), exactly as
-                // C++ json_path_to_pointer_conversion does. Quotes are *not* stripped here:
-                // bracket-quoted keys such as ['key'] only resolve via at_path_with_wildcard
-                // (get_next_key_and_json_path), not via at_path.
+                final char keyEnd = quote != 0 ? quote : ']';
                 result.append('/');
-                for (int k = keyStart; k < i; k++) {
-                    char inner = jsonPath.charAt(k);
+                while (i < jsonPath.length() && jsonPath.charAt(i) != keyEnd) {
+                    char inner = jsonPath.charAt(i);
                     if (inner == '~') {
                         result.append("~0");
                     } else if (inner == '/') {
@@ -59,6 +62,16 @@ public final class JsonPathUtil {
                     } else {
                         result.append(inner);
                     }
+                    i++;
+                }
+                if (quote != 0) {
+                    if (i == jsonPath.length()) {
+                        return null; // missing closing quote
+                    }
+                    i++; // move past the closing quote
+                }
+                if (i == jsonPath.length() || jsonPath.charAt(i) != ']') {
+                    return null; // unmatched '['
                 }
             } else {
                 if (c == '~') {

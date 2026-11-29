@@ -561,12 +561,11 @@ class DomParserTest {
         try (DomParser parser = new DomParser()) {
             DomElement root = parser.parse("{\"a\":{\"b\":[{\"c\":7}]}}");
             assertEquals(7L, root.atPath("$.a.b[0].c").getInt64());
-            // Bracket-quoted keys are NOT quote-stripped by at_path (its JSONPointer
-            // conversion copies bracket contents verbatim, like C++
-            // json_path_to_pointer_conversion), so ['a'] looks up a key literally
-            // spelled "'a'" and fails with NO_SUCH_FIELD.
-            assertEquals(ErrorCode.NO_SUCH_FIELD,
-                    assertThrows(SimdjsonError.class, () -> root.atPath("['a']['b'][0]['c']")).error());
+            // Bracket-quoted keys resolve under at_path too since upstream PR #3038: the
+            // JSONPointer conversion reads ['a'] as the key a (quotes removed), like
+            // get_next_key_and_json_path always did for the wildcard lane. It used to copy
+            // the brackets verbatim and look up a key literally spelled "'a'".
+            assertEquals(7L, root.atPath("['a']['b'][0]['c']").getInt64());
             // Without '$' the path must still start with '.' or '['.
             assertEquals(7L, root.atPath(".a.b[0].c").getInt64());
             // A bare leading key (not prefixed by '.', '[' or '$') is malformed.
@@ -594,6 +593,42 @@ class DomParserTest {
             // Unmatched bracket.
             assertEquals(ErrorCode.INVALID_JSON_POINTER,
                     assertThrows(SimdjsonError.class, () -> root.atPath("$[a")).error());
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code quoted_key_in_at_path} (dom/json_path_tests.cpp, upstream PR
+     * #3038): at_path() converts the path with json_path_to_pointer_conversion, which copied
+     * the quotes of a bracket-quoted key into the pointer, so $['a']['b'] looked up the keys
+     * 'a' and 'b' with their quotes: a document holding such a key answered the query, and
+     * the key a was missed. A quoted key now needs its closing quote with the ']' right after
+     * it, malformed quoting stays INVALID_JSON_POINTER, and an unquoted bracket key
+     * ($[a][b]) is still the key as written.
+     */
+    @Test
+    void quotedKeyInAtPath() {
+        try (DomParser parser = new DomParser()) {
+            DomElement doc = parser.parse(
+                    "{\"a\":{\"b\":1,\"c/d\":2,\"e~f\":3},\"'a'\":{\"'b'\":9}}");
+            for (String path : new String[]{"$['a']['b']", "$[\"a\"][\"b\"]", "$.a['b']",
+                    "$['a'].b", "$[\"a\"].b"}) {
+                assertEquals(1L, doc.atPath(path).getInt64(), path);
+            }
+            // ~ and / inside a quoted key keep escaping like any other key segment.
+            assertEquals(2L, doc.atPath("$['a']['c/d']").getInt64());
+            assertEquals(3L, doc.atPath("$['a']['e~f']").getInt64());
+            assertTrue(doc.atPath("$['a']").isObject());
+            // The quotes are not part of the key: a key holding quotes is reached by quoting it.
+            assertEquals(9L, doc.atPath("$[\"'a'\"][\"'b'\"]").getInt64());
+            assertEquals(ErrorCode.NO_SUCH_FIELD,
+                    assertThrows(SimdjsonError.class, () -> doc.atPath("$['a']['x']")).error());
+            // A quoted key needs its closing quote and the ] right after it.
+            for (String path : new String[]{"$['a']['b", "$['a'", "$['a'x]"}) {
+                assertEquals(ErrorCode.INVALID_JSON_POINTER,
+                        assertThrows(SimdjsonError.class, () -> doc.atPath(path)).error(), path);
+            }
+            // An unquoted bracket key is still the key as written.
+            assertEquals(1L, doc.atPath("$[a][b]").getInt64());
         }
     }
 
@@ -643,9 +678,8 @@ class DomParserTest {
             DomElement root = parser.parse("{\"a\":{\"b\":1,\"c\":2}}");
             // Bracket-quoted keys resolve through at_path_with_wildcard (where the quotes
             // are stripped by get_next_key_and_json_path) like the C++ json_path_tests
-            // ($["address"].*). Since upstream PR #2968 they also resolve without any
-            // wildcard following: consecutive quoted keys such as $['a']['b'] address the
-            // key b. A plain at_path still converts brackets verbatim (see atPathNavigates).
+            // ($["address"].*), and since upstream PR #3038 plain at_path strips them too:
+            // both lanes read $['a'] as the key a (see quotedKeyInAtPath).
             java.util.List<Long> got = new java.util.ArrayList<>();
             for (DomElement e : root.atPathWithWildcard("$['a'].*")) {
                 got.add(e.getInt64());
