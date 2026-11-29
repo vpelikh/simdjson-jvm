@@ -210,9 +210,20 @@ public final class JsonStructuralIndexer {
             // incomplete, so defer the last document in that case instead of truncating it.
             boolean deferLast = !haveUnclosedString
                     && FindNextDocumentIndex.endsWithPartialScalar(buf, indexer.segment(), (int) finalN, len);
+            // A last document that ends with '{', '[', ',' or ':', or that is followed by ',',
+            // ':', ']' or '}', is invalid JSON yet may balance its brackets; leave it to the next
+            // batch so the batch ends between two documents (ends_with_unfinished_document).
+            boolean unfinished = FindNextDocumentIndex.endsWithUnfinishedDocument(
+                    buf, indexer.segment(), (int) finalN);
             long newCount = FindNextDocumentIndex.findNextDocumentIndex(
-                    buf, indexer.segment(), (int) finalN, deferLast);
+                    buf, indexer.segment(), (int) finalN, deferLast || unfinished);
             if (newCount == 0 && finalN > 0) {
+                // The batch holds a single document, whose brackets balance but which cannot be
+                // valid JSON: it is not too big, it is invalid.
+                if (unfinished && FindNextDocumentIndex.findNextDocumentIndex(
+                        buf, indexer.segment(), (int) finalN, deferLast) != 0) {
+                    return ErrorCode.TAPE_ERROR;
+                }
                 if (indexer.readAt(0) == 0) {
                     // If the buffer is partial and we started at index 0 but the document is
                     // incomplete, it's too big to parse.
@@ -274,6 +285,12 @@ public final class JsonStructuralIndexer {
                 return ErrorCode.EMPTY;
             }
             finalN = newCount;
+            // The next batch starts at an RS, which the On-Demand API never reads as a string, a
+            // container or a separator. But an invalid last document may make it skip that RS as
+            // a value: repeat the boundary, so that the index past it is not the next record,
+            // which can be a string that does not close in this batch. Mirrors the extra
+            // structural_indexes[n_structural_indexes + 1] write in stage 1's finish.
+            indexer.writeAt((int) (finalN + 1), indexer.readAt((int) finalN));
         } else if (partial == Stage1Mode.JSON_SEQUENCE_FINAL) {
             // RFC 7464: final batch, last document extends to EOF.
             // A discarded unclosed string caps how far the filter may scan.

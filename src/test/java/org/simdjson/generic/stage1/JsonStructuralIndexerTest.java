@@ -101,8 +101,12 @@ class JsonStructuralIndexerTest {
         byte[] bytes = "{\"a\":1}".getBytes(StandardCharsets.UTF_8);
         // Treat everything up to 6 bytes ("{\"a\":") as a partial stream. But ":" then "1"
         // makes it awkward; use a stream of two docs where the second is incomplete.
-        byte[] partial = "{\"a\":1}{\"b\":".getBytes(StandardCharsets.UTF_8);
-        assertEquals(ErrorCode.SUCCESS, parser.stage1(MemorySegment.ofArray(partial), partial.length, Stage1Mode.STREAMING_PARTIAL));
+        byte[] rawPartial = "{\"a\":1}{\"b\":".getBytes(StandardCharsets.UTF_8);
+        // A real stream buffer carries SIMDJSON_PADDING bytes past the window: the batch-boundary
+        // check may look at the byte where the next batch starts.
+        byte[] partial = java.util.Arrays.copyOf(rawPartial,
+                rawPartial.length + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING);
+        assertEquals(ErrorCode.SUCCESS, parser.stage1(MemorySegment.ofArray(partial), rawPartial.length, Stage1Mode.STREAMING_PARTIAL));
         int n = parser.nStructuralIndexes();
         assert n > 0;
         parser.close();
@@ -155,13 +159,17 @@ class JsonStructuralIndexerTest {
         for (Stage1Mode mode : Stage1Mode.values()) {
             for (String input : inputs) {
                 byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
+                // Real heap segments carry padding past the window, which the batch boundary may
+                // peek at when deciding whether the batch ends between two documents.
+                byte[] padded = java.util.Arrays.copyOf(bytes,
+                        bytes.length + org.simdjson.internal.SimdjsonConstants.SIMDJSON_PADDING);
                 try (DomParserImpl parser = new DomParserImpl()) {
                     assertEquals(ErrorCode.SUCCESS, parser.allocate(Math.max(256, bytes.length + 64), 8));
                     // Plant a stale non-zero count, exactly the state document_stream is left in
                     // after a previous batch. Stage 1 must clear it when it returns EMPTY, or the
                     // stream re-parses this batch forever.
                     parser.setNStructuralIndexes(7);
-                    ErrorCode code = parser.stage1(MemorySegment.ofArray(bytes), bytes.length, mode);
+                    ErrorCode code = parser.stage1(MemorySegment.ofArray(padded), bytes.length, mode);
                     // The invariant the document_stream loop depends on is specific to EMPTY
                     // (the "no document in this batch, advance" signal): it must publish a zero
                     // count. Hard errors (CAPACITY/UNCLOSED_STRING) may legitimately leave the

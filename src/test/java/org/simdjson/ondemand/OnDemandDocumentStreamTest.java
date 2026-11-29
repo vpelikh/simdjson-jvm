@@ -514,6 +514,85 @@ class OnDemandDocumentStreamTest {
         }
     }
 
+    /**
+     * Mirror of the C++ {@code unfinished_document_at_batch_end}
+     * (ondemand_document_stream_tests.cpp): a batch that stops before the end of the input ends
+     * its structural indexes with the start of the next batch, which can be a string that does
+     * not close within the batch. An invalid document whose brackets balance but which ends with
+     * a ',' must not let On-Demand read that string: stage 1 leaves the document to the next
+     * batch, where it is reported as TAPE_ERROR.
+     */
+    @Test
+    void unfinishedDocumentAtBatchEnd() {
+        String[] badDocs = {"[,1],", "{\"a\":,1},"};
+        StreamFormat[] formats = {StreamFormat.WHITESPACE_DELIMITED, StreamFormat.NEWLINE_DELIMITED};
+        try (OnDemandParser parser = new OnDemandParser()) {
+            for (StreamFormat format : formats) {
+                for (String bad : badDocs) {
+                    String input = "[1] " + bad + "\"" + "x".repeat(40);
+                    byte[] json = input.getBytes(StandardCharsets.UTF_8);
+                    OnDemandDocumentStream stream = parser.iterateMany(json, 32, format);
+                    java.util.Iterator<OnDemandDocument> it = stream.iterator();
+                    assertTrue(it.hasNext(), "input: " + input);
+                    OnDemandDocument first = it.next();
+                    // The leading "[1]" document parses normally.
+                    assertEquals(1L, first.getArray().iterator().next().getInt64(), "input: " + input);
+                    // The batch boundary falls inside the unclosed string after the invalid
+                    // document; walking on reports it as a tape error rather than reading past
+                    // the buffer.
+                    assertEquals(ErrorCode.TAPE_ERROR,
+                            assertThrows(SimdjsonError.class, it::hasNext).error(),
+                            "input: " + input);
+                }
+            }
+        }
+    }
+
+    /**
+     * Mirror of the C++ {@code json_sequence_unfinished_document_at_batch_end}
+     * (ondemand_document_stream_tests.cpp): in a JSON text sequence the next batch starts at an
+     * RS, which the On-Demand API never reads as a string, a container or a separator. But an
+     * invalid last document may make it skip that RS as a value: what follows must not be the
+     * next record, here a string that does not close within the batch.
+     */
+    @Test
+    void jsonSequenceUnfinishedDocumentAtBatchEnd() {
+        byte[] json = ("\u001E [\u001Etrue\"a\",\"" + "x".repeat(63)).getBytes(StandardCharsets.UTF_8);
+        try (OnDemandParser parser = new OnDemandParser()) {
+            OnDemandDocumentStream stream = parser.iterateMany(json, 9, StreamFormat.JSON_SEQUENCE);
+            boolean stoppedWithFatalWalk = false;
+            int count = 0;
+            try {
+                for (OnDemandDocument doc : stream) {
+                    if (++count > 2) {
+                        break;
+                    }
+                    OnDemandArray array;
+                    try {
+                        array = doc.getArray();
+                    } catch (SimdjsonError expected) {
+                        // Non-array records move on, as in upstream (`continue`).
+                        continue;
+                    }
+                    try {
+                        for (OnDemandValue element : array) {
+                            // No element of these degenerate records may read as a string: none
+                            // of them stays within the batch, so none is a valid value.
+                            assertThrows(SimdjsonError.class, element::getString);
+                        }
+                    } catch (SimdjsonError | java.util.NoSuchElementException fatalWalk) {
+                        // The walk ended on a fatal error recorded by the shared iterator.
+                    }
+                }
+            } catch (SimdjsonError endOfStream) {
+                // Upstream's manual loop simply stops where the stream errors out.
+                stoppedWithFatalWalk = true;
+            }
+            assertTrue(count >= 1 || stoppedWithFatalWalk,
+                    "stream must yield the degenerate records without reading past the buffer");
+        }
+    }
+
     // ------------------------------------------------------------------ errors / misc
 
     @Test
