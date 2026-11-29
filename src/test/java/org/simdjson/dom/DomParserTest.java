@@ -782,4 +782,47 @@ class DomParserTest {
             assertEquals(java.util.List.of(3L), walkValues(parser.parse(json), "$.m~n.*"));
         }
     }
+
+    /**
+     * Mirror of the C++ {@code star_in_final_segment} (dom/json_path_tests.cpp, upstream PR
+     * #2963): a {@code *} inside the final segment is part of the key, as in at_path and
+     * On-Demand. It used to be reported as INVALID_JSON_POINTER because the path parser looped
+     * once more on the empty remainder, and the walker dropped a scalar match when a segment
+     * consumed the path ({@code $.foo*}, {@code $['b*']}) instead of naming that node. A quoted
+     * {@code '*'} is still the wildcard, and a truncated bracket is still invalid.
+     */
+    @Test
+    void starInFinalSegment() {
+        final String json = "{\"a\":{\"b*\":{\"c\":7}},\"foo*\":9,\"d\":[{\"b*\":2},{\"b*\":3},{\"x\":4}]}";
+        try (DomParser parser = new DomParser()) {
+            DomElement doc = parser.parse(json);
+            assertEquals(7L, doc.atPath("$.a.b*.c").getInt64());
+            assertEquals(9L, doc.atPath("$.foo*").getInt64());
+
+            java.util.List<DomElement> values = doc.atPathWithWildcard("$.a.b*");
+            assertEquals(1, values.size());
+            assertEquals(7L, values.get(0).atPath("$.c").getInt64());
+
+            values = doc.atPathWithWildcard("$.a['b*']");
+            assertEquals(1, values.size());
+            assertEquals(7L, values.get(0).atPath("$.c").getInt64());
+
+            assertEquals(java.util.List.of(7L), walkValues(doc, "$.a.b*.c"));
+            assertEquals(java.util.List.of(9L), walkValues(doc, "$.foo*"));
+            assertEquals(java.util.List.of(2L, 3L), walkValues(doc, "$.d[*]['b*']"));
+
+            // A quoted '*' is the wildcard, matching On-Demand, so this is every child.
+            assertEquals(3, doc.atPathWithWildcard("$['*']").size());
+            assertEquals(3, doc.atPathWithWildcard("$.*").size());
+
+            // A key that is not present is an empty match, not a parse error.
+            assertEquals(0, doc.atPathWithWildcard("$.missing*").size());
+
+            // A truncated bracket after a real key is still a parse error.
+            assertEquals(ErrorCode.INVALID_JSON_POINTER, assertThrows(SimdjsonError.class,
+                    () -> doc.atPathWithWildcard("$.d[*]['b*'][")).error());
+            assertEquals(ErrorCode.INVALID_JSON_POINTER, assertThrows(SimdjsonError.class,
+                    () -> doc.atPathWithWildcard("$.d[*]['b")).error());
+        }
+    }
 }

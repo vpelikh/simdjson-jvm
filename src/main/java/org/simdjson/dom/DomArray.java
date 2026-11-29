@@ -275,9 +275,19 @@ public final class DomArray implements Iterable<DomElement> {
     /**
      * Port of {@code array::process_json_path_of_child_elements}. Recurse into each child
      * element, accumulating the results of its {@code at_path_with_wildcard} for the given
-     * {@code pathSuffix}; children whose recursion errors are skipped.
+     * {@code pathSuffix}; children whose recursion errors are skipped. An empty suffix means the
+     * segments above consumed the path: it names each visited node itself — including scalars —
+     * exactly like upstream PR #2963 moved the finished-path check ({@code step ==
+     * path.steps.size()} with an empty tail pointer) ahead of the container-type gate in
+     * {@code at_wildcard_json_path}, so keys such as {@code foo*} or {@code ['b*']} keep their
+     * match instead of silently dropping it.
      */
     private void processChildPaths(List<DomElement> children, String pathSuffix, List<DomElement> accumulator) {
+        if (pathSuffix.isEmpty()) {
+            // A finished path names this node, whatever its type.
+            accumulator.addAll(children);
+            return;
+        }
         for (DomElement child : children) {
             try {
                 accumulator.addAll(child.atPathWithWildcard(pathSuffix));
