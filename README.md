@@ -443,9 +443,10 @@ try {
 
 ## Build & publish
 
-`./gradlew build` compiles and tests everything on JDK 25; `./gradlew jmh`,
-`./gradlew jazzerFuzz`, ... cover the benchmarking extras (see the workflow docs in
-`.github/`).
+`./gradlew build` compiles and tests everything on JDK 25; `./gradlew jmh`
+(`-Pjmh.include='Jackson'` runs the third-party throughput comparison against Jackson,
+see [`src/jmh/BENCHMARKS.md`](src/jmh/BENCHMARKS.md)), `./gradlew jazzerFuzz`, ... cover the
+benchmarking extras (see the workflow docs in `.github/`).
 
 The library is published to Maven Central as `io.github.vpelikh:simdjson-jvm` by
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml):
