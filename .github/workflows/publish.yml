@@ -8,9 +8,12 @@ name: Publish
 # * Releases — manual run ("Run workflow"): picks the next version automatically
 #   (patch bump of the highest v* tag; for the very first release the value in
 #   gradle.properties with -SNAPSHOT stripped), or takes the exact version from the
-#   `version` input. It publishes through the Central Publisher API, waits until
-#   Maven Central reports the deployment as PUBLISHED, then tags v<version> and
-#   bumps gradle.properties to the next -SNAPSHOT development version.
+#   `version` input. It publishes through the Central Publisher API, waits for the
+#   deployment to reach PUBLISHED (resuming the wait out-of-process when Central is
+#   slow, which it often is), verifies the artifacts on repo1.maven.org, and only then
+#   tags v<version> and bumps gradle.properties to the next -SNAPSHOT development
+#   version. The whole release is therefore resumable: re-running a run that timed out
+#   skips the upload once the version is visible on Central and finishes the tagging.
 #
 # Required repository (or organisation) secrets:
 #   CENTRAL_USERNAME   central.sonatype.com user token username
@@ -106,7 +109,24 @@ jobs:
     name: Publish release
     if: github.event_name == 'workflow_dispatch' && inputs.kind == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Budget for the worst case below: build + upload (~5 min), Gradle's own wait for
+    # the deployment (SONATYPE_CLOSE_TIMEOUT_SECONDS) and the resume poll
+    # (CENTRAL_RESUME_TIMEOUT_SECONDS). Keep timeout-minutes above their sum.
+    timeout-minutes: 90
+    env:
+      # Where the released artifacts show up once Central finishes publishing them.
+      # repo1.maven.org is authoritative; search.maven.org indexes lag it by minutes.
+      CENTRAL_ARTIFACT_BASE: https://repo1.maven.org/maven2/io/github/vpelikh/simdjson-jvm
+      # How long the Gradle build blocks inside publishAndReleaseToMavenCentral,
+      # waiting for the deployment to leave PUBLISHING (the plugin default is also
+      # 900 s — see com.vanniktech.maven.publish.Properties#closeTimeout).
+      SONATYPE_CLOSE_TIMEOUT_SECONDS: '900'
+      # Extra out-of-process wait after Gradle gave up. Central can legitimately sit
+      # in PUBLISHING for ~an hour after validating a bundle in seconds (observed on
+      # the 0.2.0 deployment), and losing the tag + GitHub release over that is worse
+      # than a long-running job.
+      CENTRAL_RESUME_TIMEOUT_SECONDS: '3600'
+      CENTRAL_RESUME_POLL_SECONDS: '30'
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -189,18 +209,163 @@ jobs:
           echo "Releasing **$version** ($source); gradle.properties will move to \`$next_version-SNAPSHOT\`." \
             >> "$GITHUB_STEP_SUMMARY"
 
+      # A release run that died while Central was still publishing leaves the artifacts
+      # on repo1.maven.org but no tag and no GitHub release (that is exactly how 0.2.0
+      # ended up). Short-circuit the upload in that case: coordinates are immutable, so
+      # re-publishing an already published version would only fail validation.
+      # Note the flip side: re-dispatching while a deployment is still PUBLISHING does
+      # upload a second bundle, and Central then rejects it as a duplicate — loud, but
+      # harmless (nothing is tagged); wait for the first deployment and re-run after it.
+      - name: Check whether the version is already on Maven Central
+        id: preflight
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARTIFACT_BASE: ${{ env.CENTRAL_ARTIFACT_BASE }}
+        run: |
+          set -uo pipefail
+          url="$ARTIFACT_BASE/$VERSION/simdjson-jvm-$VERSION.pom"
+          code="$(curl -sSI -o /dev/null -w '%{http_code}' --max-time 30 "$url" || echo 000)"
+          if [ "$code" = "200" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$VERSION is already on Maven Central — skipping the upload, finishing the release bookkeeping."
+            echo "- \`$VERSION\` was already published; the upload step was skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "$VERSION is not on repo1.maven.org yet (HEAD $code)."
+          fi
+
       - name: Publish release to Maven Central
+        id: publish
+        if: steps.preflight.outputs.published != 'true'
+        # The wait below is a latency guard, not a correctness check, so let it fail
+        # softly and judge the outcome by what the next two steps can observe.
+        continue-on-error: true
+        shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_SONATYPE_CLOSE_TIMEOUT_SECONDS: ${{ env.SONATYPE_CLOSE_TIMEOUT_SECONDS }}
         # Uploads the bundle through the Central Publisher API, triggers the release
         # and blocks until Central reports the deployment PUBLISHED (see the
         # publishToMavenCentral(..., DeploymentValidation.PUBLISHED) wiring in
-        # build.gradle.kts). A validation failure fails this step and nothing is tagged.
-        run: ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION"
+        # build.gradle.kts). Output is teed so the resume step below can recover the
+        # deployment id if Gradle runs out of patience first.
+        run: |
+          ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" 2>&1 \
+            | tee "$RUNNER_TEMP/publish-output.txt"
+
+      - name: Wait out a slow Central deployment
+        id: resume
+        # `conclusion`, not `outcome`: continue-on-error rewinds the latter to success.
+        if: steps.publish.conclusion == 'failure'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARTIFACT_BASE: ${{ env.CENTRAL_ARTIFACT_BASE }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/publish-output.txt"
+          deployment_id=""
+          if [ -f "$log" ]; then
+            # `|| true`: a build that died before the upload logs no deployment id,
+            # and the failing grep must not abort the step before the message below.
+            deployment_id="$( { tr -d '\r' < "$log" \
+              | grep -oE 'deployment id: [0-9a-fA-F-]{36}' \
+              | tail -n 1 | awk '{print $3}'; } || true)"
+          fi
+          if [ -z "$deployment_id" ]; then
+            echo "::error::The publish step failed before any bundle reached Central" \
+                 "(no deployment id in its output), so there is nothing to wait out." \
+                 "Fix the build/signing/upload failure above."
+            exit 1
+          fi
+
+          echo "Gradle gave up on deployment $deployment_id;" \
+               "polling the Publisher API for up to ${CENTRAL_RESUME_TIMEOUT_SECONDS}s more."
+          echo "Portal: https://central.sonatype.com/publishing/deployments"
+
+          token="$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 | tr -d '\n')"
+          deadline=$(( $(date +%s) + CENTRAL_RESUME_TIMEOUT_SECONDS ))
+          state=''
+          errors=0
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            response="$(curl -sS --max-time 60 -X POST \
+              -H "Authorization: Bearer $token" -H 'Accept: application/json' \
+              "https://central.sonatype.com/api/v1/publisher/status?id=$deployment_id")" || response=''
+            state="$(printf '%s' "$response" | tr -d ' \t\n\r' \
+              | sed -nE 's/.*"deploymentState":"([A-Za-z_]+)".*/\1/p')"
+            case "$state" in
+              PUBLISHED)
+                echo "Deployment $deployment_id reached PUBLISHED."
+                exit 0
+                ;;
+              FAILED)
+                echo "::error::Central rejected deployment $deployment_id:"
+                printf '%s\n' "$response" | head -c 4000
+                exit 1
+                ;;
+              PENDING|VALIDATING|VALIDATED|PUBLISHING)
+                errors=0
+                echo "$(date -u '+%H:%M:%SZ') deployment state: $state"
+                ;;
+              *)
+                errors=$(( errors + 1 ))
+                echo "::warning::Unreadable status response ($errors/3):" \
+                     "$(printf '%s' "$response" | head -c 300)"
+                if [ "$errors" -ge 3 ]; then
+                  echo "::error::Cannot read the deployment status from the Central Publisher API."
+                  exit 1
+                fi
+                ;;
+            esac
+            sleep "$CENTRAL_RESUME_POLL_SECONDS"
+          done
+
+          # Last resort: Central's state machine can lag the actual bits on repo1.
+          pom_code="$(curl -sSI -o /dev/null -w '%{http_code}' --max-time 30 \
+            "$ARTIFACT_BASE/$VERSION/simdjson-jvm-$VERSION.pom" || echo 000)"
+          if [ "$pom_code" = "200" ]; then
+            echo "::notice::$VERSION is being served by repo1.maven.org despite the" \
+                 "deployment not reporting PUBLISHED; continuing."
+            exit 0
+          fi
+          echo "::error::Timed out after ${CENTRAL_RESUME_TIMEOUT_SECONDS}s waiting for" \
+               "deployment $deployment_id (last state ${state:-UNKNOWN}, artifact HTTP $pom_code)." \
+               "Nothing has been tagged — once Central finishes, re-run this workflow:" \
+               "the upload will be skipped and the tag/release steps will complete the release."
+          exit 1
+
+      # Single source of truth for "may we call this release done": the artifacts of
+      # exactly this version must be resolvable from Maven Central. Everything after
+      # this step mutates the repository (tag, gradle.properties, GitHub release).
+      - name: Confirm the artifacts are on Maven Central
+        id: verify
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARTIFACT_BASE: ${{ env.CENTRAL_ARTIFACT_BASE }}
+        run: |
+          set -uo pipefail
+          dir="$ARTIFACT_BASE/$VERSION"
+          missing=''
+          for file in "simdjson-jvm-$VERSION.pom" "simdjson-jvm-$VERSION.jar" \
+                      "simdjson-jvm-$VERSION.module"; do
+            code="$(curl -sSI -o /dev/null -w '%{http_code}' --max-time 30 \
+              "$dir/$file" || echo 000)"
+            echo "$file -> HTTP $code"
+            [ "$code" = "200" ] || missing="$missing $file"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::$VERSION is not fully available on repo1.maven.org" \
+                 "(missing:$missing) — refusing to tag v$VERSION or create the release."
+            exit 1
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "- Published \`io.github.vpelikh:simdjson-jvm:$VERSION\` — verified on" \
+            "[repo1.maven.org](<$dir/>) (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tag release and bump development version
         env:

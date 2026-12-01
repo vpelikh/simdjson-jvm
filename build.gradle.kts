@@ -96,8 +96,13 @@ configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {
     //   publishAndReleaseToMavenCentral                        (release upload that
     //       automatically triggers validation + publishing on the portal)
     // automaticRelease = true and validateDeployment = PUBLISHED make the release run
-    // fully unattended: the build polls the deployment until the artifacts are actually
-    // on repo1.maven.org and fails if Central's validation rejects them.
+    // fully unattended: the build polls the deployment state on the portal until it
+    // reports PUBLISHED and fails if Central's validation rejects the bundle.
+    // That poll is bounded by the SONATYPE_CLOSE_TIMEOUT_SECONDS Gradle property
+    // (default 900 s) and polled every SONATYPE_POLL_INTERVAL_SECONDS (default 5 s).
+    // Central stays in PUBLISHING well past 15 minutes under load, so publish.yml sets
+    // a larger close timeout and keeps waiting through the Publisher API if Gradle
+    // gives up first — see "Wait out a slow Central deployment" there.
     // Credentials: mavenCentralUsername / mavenCentralPassword and
     // signingInMemoryKey / signingInMemoryKeyPassword Gradle properties — fed as
     // ORG_GRADLE_PROJECT_* environment variables by .github/workflows/publish.yml from
