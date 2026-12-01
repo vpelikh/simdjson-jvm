@@ -233,6 +233,27 @@ pid) in the filename: `jmhProfileJfr` leaves a valid recording per process in `b
 
 `gc` is the profiler to use for the "no excessive GC pressure in hot paths" check.
 
+For *where* the bytes and cycles go, `gc` reports a total but no call site. async-profiler
+(`brew install async-profiler`) attaches to a running fork and gives per-site attribution; run the
+packaged jar with a long measurement phase and attach by pid in another shell:
+
+```bash
+# terminal 1: a single arm, warm then steady for two minutes
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -jar build/libs/simdjson-jvm-jmh.jar JacksonParseBenchmark \
+     -p impl=simdjson_dom -p file=twitter.json -wi 10 -w 1s -f 1 -i 120 -r 1s
+
+# terminal 2: wait out the warmup, then sample the steady state (needs asprof >= 4: attach by pid)
+asprof -e cpu   -d 20 -o collapsed -f /tmp/cpu.collapsed <pid>
+asprof -e alloc -d 20 -o collapsed -f /tmp/alloc.collapsed <pid>
+```
+
+In collapsed format each line is `frame;frame;…;leaf count`, so the last field is the sample count:
+sum it over lines whose leaf matches for self time, or over lines merely containing a method for its
+inclusive share (`-o flamegraph` writes an interactive HTML tree instead if you prefer clicking). This
+is how the `TapeType.fromTag` clone was localised (22.8% CPU, 59.9% of bytes in a DOM walk) — neither
+`-prof gc` nor JFR call sites made it obvious.
+
 ## Vector API lane width
 
 `org.simdjson.benchmark.vector.VectorWidth` reports the effective width:
