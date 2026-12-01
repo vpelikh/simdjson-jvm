@@ -1,6 +1,7 @@
 package org.simdjson.benchmark;
 
 import org.junit.jupiter.api.Test;
+import org.simdjson.benchmark.thirdparty.JacksonMaterializeBenchmark;
 import org.simdjson.benchmark.thirdparty.JacksonParseBenchmark;
 import org.simdjson.benchmark.thirdparty.JacksonTopTweetBenchmark;
 import org.simdjson.benchmark.workload.TopTweetBenchmark;
@@ -98,6 +99,34 @@ class JacksonBenchmarkValidationTest {
                 benchmark.setup();
             } finally {
                 benchmark.tearDown();
+            }
+        }
+    }
+
+    /** All four corpus roots: objects for twitter/citm/gsoc, an array for numbers. */
+    private static final String[] MATERIALIZE_FILES = {
+            "twitter.json", "citm_catalog.json", "gsoc-2018.json", "numbers.json"
+    };
+
+    @Test
+    void materializationSeesTheSameRootArityAcrossLibraries() {
+        for (String file : MATERIALIZE_FILES) {
+            JacksonMaterializeBenchmark dom = new JacksonMaterializeBenchmark();
+            dom.impl = "simdjson_dom";
+            dom.file = file;
+            dom.setup();
+            JacksonMaterializeBenchmark tree = new JacksonMaterializeBenchmark();
+            tree.impl = "jackson_tree"; // setup() diffs this arm against the DOM reference itself
+            tree.file = file;
+            try {
+                tree.setup();
+                long domArity = dom.measureSimdjsonDom();
+                assertTrue(domArity > 0, file + ": root arity must be observable");
+                assertEquals(domArity, tree.measureJacksonTree(),
+                        file + ": jackson readTree disagrees with the DOM root arity");
+            } finally {
+                dom.tearDown();
+                tree.tearDown();
             }
         }
     }
