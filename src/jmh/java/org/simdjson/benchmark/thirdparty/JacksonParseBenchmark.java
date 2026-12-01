@@ -63,6 +63,14 @@ import java.util.concurrent.TimeUnit;
  *       and validates every token into a reader-side representation.</li>
  * </ul>
  *
+ * <p>Caveats when reading these numbers: every arm measures "parse + typed traversal through
+ * each library's idiomatic read API", so per-element materialisation is charged where the API
+ * does it lazily (simdjson-jvm DOM wrapper views) but amortised into parsing where it happens
+ * eagerly (Jackson's pre-built {@code JsonNode} graph). The companion
+ * {@code jackson_stream} arm counts tokens only — Jackson decodes string/number payloads
+ * lazily, so it acts as a structural-scan upper bound rather than an equal-work decode. For
+ * the traversal-free comparison of the raw pipelines see {@link JacksonMaterializeBenchmark}.
+ *
  * <p>Throughput is operations per second where one operation parses a whole file; divide by the
  * file size for MB/s. Jackson 3 ({@code tools.jackson.core:jackson-databind}) is pinned in
  * {@code build.gradle.kts} and appears only on the benchmark classpath — the library itself never

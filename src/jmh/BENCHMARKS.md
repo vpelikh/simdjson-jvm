@@ -126,9 +126,19 @@ directly comparable.
 | Benchmark | Question it answers | Implementations (`impl` param) |
 |---|---|---|
 | `JacksonParseBenchmark` | full-document parse + read every scalar, `@Param file` over twitter/citm/gsoc/numbers | `simdjson_dom` (reference), `simdjson_ondemand`, `jackson_tree` (`ObjectMapper.readTree` + walk), `jackson_stream` (`JsonParser.nextToken()` loop) |
+| `JacksonMaterializeBenchmark` | raw pipeline **without traversal**: bytes → each library's canonical model; arms cross-validated on root arity (`simdjson_dom` ↔ `jackson_tree`) | `simdjson_dom` (reference), `jackson_tree` |
 | `JacksonTopTweetBenchmark` | the C++ `top_tweet` workload end-to-end (find max `retweet_count <= 60`, read text + author) | `dom`, `ondemand` (as in `TopTweetBenchmark`), `jackson_tree` (tree navigation), `jackson_pojo` (`readValue` into records — Jackson's flagship data-binding path) |
 
-Fairness rules baked into both classes: inputs are prepared once per trial (padded buffers for
+Why both a traversal suite and a traversal-free one: `JacksonParseBenchmark` exercises each
+library's public read API per element, so simdjson-jvm's lazily-materialised DOM views are
+charged at navigation time while Jackson pays for its eager graph build inside parsing instead —
+representation, not only parse speed. `JacksonMaterializeBenchmark` removes that axis entirely:
+each arm turns bytes into its model (tape build vs `readTree`) and consumes only O(1) root
+metadata — the apples-to-apples pipeline measurement. Caveat for readers of `jackson_stream`: it
+counts tokens without touching payloads, and Jackson decodes string/number content lazily, so it
+acts as a structural-scan upper bound rather than an equal-work decode.
+
+Fairness rules baked into all three classes: inputs are prepared once per trial (padded buffers for
 simdjson, exact-length byte arrays for Jackson — no memcpy counted for either side); parsers and
 the `ObjectMapper` are built in `@Setup` and reused (steady state, format caches warm); every arm
 computes the *same* quantity and non-reference arms are diffed against the simdjson DOM result in
