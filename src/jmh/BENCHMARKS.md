@@ -38,11 +38,14 @@ src/jmh/java/org/simdjson/benchmark/
   staticreflect/
               TwitterStaticReflectBenchmark  c++/benchmark/static_reflect/twitter_benchmark/
               CitmStaticReflectBenchmark     c++/benchmark/static_reflect/citm_catalog_benchmark/
+  thirdparty/ JacksonParseBenchmark      full-doc parse vs Jackson (tree + streaming arms)
+              JacksonTopTweetBenchmark   top_tweet workload vs Jackson (tree + databind POJO arms)
 ```
 
 Reference-only C++ files (the third-party comparison harnesses: `nlohmann_json`, `rapidjson`,
 `yyjson`, `sajson`, `boostjson` and their msgpack/SAX variants, plus the Rust `serde` FFI) are
-**not** ported, per the issue.
+**not** ported, per the issue. Their role is filled on the JVM side by the `thirdparty/` package,
+which compares against Jackson instead (see "Third-party comparison against Jackson" below).
 
 The `staticreflect/` package benchmarks typed access to the corpus through the reflected
 (Java analogue of C++26 static reflection) paths added for issue #6: an
@@ -109,6 +112,39 @@ returns wrong results fails the benchmark instead of being reported as fast:
 
 ```
 DiffResults.BenchmarkValidationException: result incorrect: ... reference: ...
+```
+
+## Third-party comparison against Jackson
+
+The C++ repo fields its comparisons with `nlohmann_json` / `rapidjson` / `yyjson`. On the JVM the
+de-facto baseline is **Jackson**, so `src/jmh/java/org/simdjson/benchmark/thirdparty/` compares
+simdjson-jvm against it. Jackson 3 (`tools.jackson.core:jackson-databind`, version pinned in
+`build.gradle.kts`) sits on the JMH/benchTest classpaths only — the published library never depends
+on it. Both suites measure simdjson-jvm and Jackson inside one fork, so the throughput numbers are
+directly comparable.
+
+| Benchmark | Question it answers | Implementations (`impl` param) |
+|---|---|---|
+| `JacksonParseBenchmark` | full-document parse + read every scalar, `@Param file` over twitter/citm/gsoc/numbers | `simdjson_dom` (reference), `simdjson_ondemand`, `jackson_tree` (`ObjectMapper.readTree` + walk), `jackson_stream` (`JsonParser.nextToken()` loop) |
+| `JacksonTopTweetBenchmark` | the C++ `top_tweet` workload end-to-end (find max `retweet_count <= 60`, read text + author) | `dom`, `ondemand` (as in `TopTweetBenchmark`), `jackson_tree` (tree navigation), `jackson_pojo` (`readValue` into records — Jackson's flagship data-binding path) |
+
+Fairness rules baked into both classes: inputs are prepared once per trial (padded buffers for
+simdjson, exact-length byte arrays for Jackson — no memcpy counted for either side); parsers and
+the `ObjectMapper` are built in `@Setup` and reused (steady state, format caches warm); every arm
+computes the *same* quantity and non-reference arms are diffed against the simdjson DOM result in
+`setup()`, so a fast-but-wrong implementation aborts the run rather than winning. Cross-library
+agreement is additionally asserted outside JMH by `benchTest`
+(`JacksonBenchmarkValidationTest`).
+
+```bash
+# just the Jackson comparison suite
+./gradlew jmh -Pjmh.include='Jackson'
+
+# pick @Param axes straight off the packaged suite instead of running every combination
+./gradlew jmhJar
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -jar build/libs/simdjson-jvm-jmh.jar JacksonParseBenchmark \
+     -p impl=jackson_tree -p file=twitter.json -wi 3 -i 5 -f 1
 ```
 
 ## Performance regression detection (perfdiff / checkperf)

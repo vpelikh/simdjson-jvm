@@ -22,6 +22,11 @@ repositories {
     mavenCentral()
 }
 
+// Jackson for the third-party comparison benchmarks (src/jmh .../thirdparty/): the Jackson 3
+// line (tools.jackson.* group/artifacts), pinned to the current Maven Central release.
+// Bump deliberately together with a re-run of `./gradlew benchTest` and the Jackson* benchmarks.
+val jacksonVersion = "3.3.0"
+
 dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.2")
@@ -255,6 +260,10 @@ dependencies {
     "benchSupportImplementation"("org.openjdk.jmh:jmh-core:1.37")
     // The JMH benchmarks build on the support classes.
     jmhImplementation(files(benchSupport.output))
+    // Third-party comparison benchmarks (src/jmh .../thirdparty/): Jackson 3 is only ever a
+    // benchmark dependency, never a dependency of the library itself; jmhJar merges it into
+    // the benchmark uber-jar.
+    jmhImplementation("tools.jackson.core:jackson-databind:$jacksonVersion")
     // The tests exercise both the support classes and the benchmark classes.
     testImplementation(files(benchSupport.output))
 }
@@ -276,6 +285,8 @@ dependencies {
     "benchTestRuntimeOnly"("org.junit.platform:junit-platform-launcher:6.1.2")
     "benchTestImplementation"("org.openjdk.jmh:jmh-core:1.37")
     "benchTestImplementation"("org.openjdk.jmh:jmh-generator-bytecode:1.37")
+    // The third-party benchmarks reference Jackson; the validation tests drive them directly.
+    "benchTestImplementation"("tools.jackson.core:jackson-databind:$jacksonVersion")
 }
 
 tasks.named<JavaCompile>(benchTest.compileJavaTaskName) {
