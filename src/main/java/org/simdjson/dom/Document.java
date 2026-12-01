@@ -23,11 +23,24 @@ import java.lang.foreign.MemorySegment;
  */
 public final class Document implements AutoCloseable {
 
+    /** Largest string buffer we will back with a {@code byte[]} (VMs cap arrays just below 2 GiB). */
+    private static final long MAX_HEAP_ARRAY_BYTES = Integer.MAX_VALUE - 8L;
+
     /** Structural tape values (each {@code uint64_t}: 8-bit tag in the top byte, 56-bit payload). */
     private MemorySegment tape;
 
     /** String values: {@code [4-byte LE length][payload][null]} entries. */
     private MemorySegment stringBuf;
+
+    /**
+     * The primitive array backing {@link #stringBuf} when the buffer fits in a {@code byte[]}
+     * (every document but the multi-gigabyte ones). Reading a string then needs one copy into the
+     * {@code String}'s own array via {@code new String(byte[], int, int, UTF_8)}; through a native
+     * segment it costs an extra intermediate {@code byte[]} plus a second copy; that staging buffer
+     * was the dominant allocation of a string-reading traversal in {@code jmh -prof gc}. Always
+     * {@code null} when {@code stringBuf} came from the arena instead.
+     */
+    private byte[] stringBufArray;
 
     /** Owning the native segments above; created lazily. */
     private Arena arena;
@@ -76,7 +89,16 @@ public final class Document implements AutoCloseable {
         try {
             Arena current = ensureArena();
             this.tape = current.allocate(tapeCapacity * 8);
-            this.stringBuf = current.allocate(stringCapacity);
+            if (stringCapacity <= MAX_HEAP_ARRAY_BYTES) {
+                // Heap-backed so decoded strings can be built with a single copy; see stringBufArray.
+                this.stringBufArray = new byte[(int) stringCapacity];
+                this.stringBuf = MemorySegment.ofArray(stringBufArray);
+            } else {
+                // A >2 GiB string buffer cannot live in a Java array; keep the arena path and its
+                // two-copy getString(). Unreachable for any document under ~1.2 GiB.
+                this.stringBufArray = null;
+                this.stringBuf = current.allocate(stringCapacity);
+            }
         } catch (OutOfMemoryError e) {
             allocatedCapacity = 0;
             releaseArena();
@@ -114,6 +136,17 @@ public final class Document implements AutoCloseable {
         return stringBuf;
     }
 
+    /**
+     * The primitive array backing {@link #stringBuf()}, or {@code null} when the buffer was too
+     * large to live in an array. Readers must fall back to copying through the segment when this is
+     * {@code null}.
+     *
+     * @return the string-buffer backing array, or {@code null}
+     */
+    public byte[] stringBufArray() {
+        return stringBufArray;
+    }
+
     /** Round a byte count up to a multiple of 64 ({@code SIMDJSON_ROUNDUP_N}). */
     private static long roundUpToMultipleOf64(long value) {
         long mask = 63L;
@@ -134,6 +167,7 @@ public final class Document implements AutoCloseable {
         }
         tape = null;
         stringBuf = null;
+        stringBufArray = null;
     }
 
     @Override

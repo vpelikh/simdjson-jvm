@@ -285,10 +285,15 @@ public record TapeRef(Document doc, long jsonIndex) {
      */
     public String getString() {
         int len = getStringLength();
-        long start = getCStrOffset();
+        int start = (int) getCStrOffset();
+        byte[] arr = doc.stringBufArray();
+        if (arr != null) {
+            // Single copy straight into the String's own array. The previous form staged the bytes
+            // through a fresh byte[len], so every decoded value allocated twice and copied twice.
+            return new String(arr, start, len, java.nio.charset.StandardCharsets.UTF_8);
+        }
         byte[] bytes = new byte[len];
-        MemorySegment sb = doc.stringBuf();
-        MemorySegment.copy(sb, ValueLayout.JAVA_BYTE, start, bytes, 0, len);
+        MemorySegment.copy(doc.stringBuf(), ValueLayout.JAVA_BYTE, start, bytes, 0, len);
         return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
     }
 
