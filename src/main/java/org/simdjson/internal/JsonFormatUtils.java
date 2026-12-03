@@ -122,7 +122,7 @@ public final class JsonFormatUtils {
         if (!Double.isFinite(value)) {
             throw new IllegalArgumentException("JSON numbers must be finite");
         }
-        out.append(ToChars.toChars(value));
+        ToChars.appendTo(out, value);
     }
 
     /** Trim only the four JSON whitespace characters, as in upstream {@code trim}. */

@@ -188,6 +188,20 @@ class JsonStructureAnalyzerTest {
             // former snprintf("%.17g") spelling.
             assertEquals(ToChars.toChars(value).length(), m.estimatedInlineLen, literal);
         }
+        // Integral values and extremes: the width comes from canonicalLength, which must keep
+        // agreeing with what the writer emits, not just for the pretty cases.
+        // Every literal must reach the analyzer as a double: "100" without a fraction or exponent
+        // is an int64 as far as JSON is concerned and is sized by the integer path instead.
+        String[] wide = {"100.0", "0.0", "-0.0", "1e15", "9007199254740993.0", "5e-324",
+                "1.7976931348623157e308", "-4.9e-324", "1e-320", "2.2250738585072014e-308",
+                "123456789012345.6", "1e23", "0.0001", "1e-5", "-0.5", "9999999.9375",
+                "1.0E-323", "4.9e-324", "2.5e-10"};
+        for (String literal : wide) {
+            double value = parse(literal).getDouble();
+            ElementMetrics m = analyzer().analyze(parse(literal), opts);
+            assertEquals(String.valueOf(value).length(), m.estimatedInlineLen, literal);
+        }
+
         // The motivating cases from upstream #2933: %.17g spells 0.1 as 19 characters.
         assertEquals(3, analyzer().analyze(parse("0.1"), opts).estimatedInlineLen); // "0.1"
         assertEquals(3, analyzer().analyze(parse("1.0"), opts).estimatedInlineLen); // "1.0"

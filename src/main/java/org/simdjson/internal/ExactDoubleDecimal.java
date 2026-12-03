@@ -8,8 +8,13 @@ import java.math.RoundingMode;
 final class ExactDoubleDecimal {
     private ExactDoubleDecimal() {}
 
-    /** Input is finite, positive and nonzero. Never invokes a floating-point formatter. */
-    static Dragonbox.Decimal toDecimal(double value) {
+
+    /**
+     * The same exact search, folding into {@code out} as significand and exponent instead of a
+     * result object, so a caller sizing or writing many numbers allocates nothing at this seam.
+     * Input is finite, positive and nonzero.
+     */
+    static void generate(double value, long[] out) {
         // This constructor expands the exact binary value, unlike valueOf(double),
         // which would secretly call Double.toString.
         BigDecimal exact = new BigDecimal(value);
@@ -46,7 +51,9 @@ final class ExactDoubleDecimal {
             if (best != null) {
                 best = best.stripTrailingZeros();
                 BigInteger significand = best.unscaledValue();
-                return new Dragonbox.Decimal(significand.longValueExact(), -best.scale());
+                out[0] = significand.longValueExact();
+                out[1] = -best.scale();
+                return;
             }
         }
         throw new AssertionError("Binary64 requires at most 17 significant decimal digits");

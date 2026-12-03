@@ -19,6 +19,8 @@ import org.simdjson.dom.FracturedJsonOptions;
 public final class FracturedFormatter {
 
     private final StringBuilder buffer = new StringBuilder();
+    /** Layout buffer reused for every number written: rendering one costs no allocation. */
+    private final ToChars.Scratch numberScratch = ToChars.scratch();
     private final FracturedJsonOptions options;
 
     private LayoutMode currentLayout = LayoutMode.EXPANDED;
@@ -220,7 +222,9 @@ public final class FracturedFormatter {
             }
             return;
         }
-        chars(ToChars.toChars(x));
+        // Same text as before, laid out straight into the buffer through the shared scratch
+        // instead of through a String that was only ever appended and then discarded.
+        ToChars.appendTo(buffer, x, numberScratch);
     }
 
     /**
