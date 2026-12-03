@@ -32,6 +32,9 @@ public final class JsonStructureAnalyzer {
 
     private FracturedJsonOptions currentOpts;
 
+    /** Workspace reused while sizing numbers, so measuring a column allocates nothing. */
+    private final ToChars.Scratch sizeScratch = ToChars.scratch();
+
     /** Default constructor. */
     public JsonStructureAnalyzer() {
     }
@@ -343,13 +346,17 @@ public final class JsonStructureAnalyzer {
      * "0.10000000000000001", 19 chars, vs the emitted "0.1"), which misaligned
      * double columns in table formatting the same way escaped control
      * characters did before the {@code estimate_string_length} fix.
+     *
+     * <p>The width comes from {@link ToChars#canonicalLength(double)}, which sizes the same
+     * canonical text without building it: this runs once per number while a document is being
+     * measured, long before any of those numbers are known to need text at all.
      */
     long estimateNumberLength(double d) {
         if (!Double.isFinite(d)) {
             // SIMDJSON_ENABLE_NAN_INF defaults to 0, so invalid numbers render as "null".
             return 4; // "null" for invalid numbers
         }
-        return ToChars.toChars(d).length();
+        return ToChars.canonicalLength(d, sizeScratch);
     }
 
     long estimateNumberLength(long i) {

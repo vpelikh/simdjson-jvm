@@ -21,6 +21,8 @@ public final class JsonStringBuilder {
     public static final int DEFAULT_INITIAL_CAPACITY = 1024;
 
     private final StringBuilder buffer;
+    /** Layout buffer reused for every number appended. */
+    private final ToChars.Scratch numberScratch = ToChars.scratch();
     private boolean valid = true;
 
     /**
@@ -86,7 +88,7 @@ public final class JsonStringBuilder {
             }
             return;
         }
-        buffer.append(ToChars.toChars(v));
+        ToChars.appendTo(buffer, v, numberScratch);
     }
 
     /** Append a character verbatim. */
@@ -101,7 +103,7 @@ public final class JsonStringBuilder {
 
     /** Append a boolean as the atom {@code true} or {@code false}. */
     public void append(boolean b) {
-        buffer.append(b ? "true" : "false");
+        buffer.append(b);
     }
 
     /** Append the string {@code null}. */
@@ -220,7 +222,7 @@ public final class JsonStringBuilder {
     public void appendKeyValue(CharSequence key, boolean value) {
         escapeAndAppendWithQuotes(key);
         appendColon();
-        append(value ? "true" : "false");
+        append(value);
     }
 
     // ------------------------------------------------------------------
