@@ -68,6 +68,14 @@ ratios -- rock-stable -- are safe to quote to a percentage point. Timing was noi
 percent", not precisely. Single host (Apple M2 Pro), single JDK (25.0.4.1), fixed seeds per corpus, no
 multi-fork confidence modelling; nothing here generalises to other lane widths or JIT versions.
 
+Two frames, one result. The builder lane's -53.6% **latency** is +115.5% **throughput** (2.16x) on these
+same medians, so a "~2x digit core" note and this table's "-53.6%" describe the identical finding, while
+the table lanes' ~+8..17% throughput belongs to whole invocations dominated by parsing and layout.
+Reading a per-value figure against a whole-invocation figure, or latency against throughput, invents a
+discrepancy that does not exist: a review summary of this finding did exactly that, mistaking the builder
+lane's +115.5% for a rival "+100%" claim contradicted by "+11%", when both percentages are derived from
+these very medians. Carry the unit and the scope with every percentage.
+
 Reproduce:
 
 ```bash
