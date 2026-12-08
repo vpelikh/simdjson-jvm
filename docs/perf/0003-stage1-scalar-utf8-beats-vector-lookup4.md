@@ -1,133 +1,105 @@
-# 0003. Scalar UTF-8 validation beats the vectorised lookup4 kernel on arm64
+# 0003. Scalar UTF-8 validation versus the vectorised lookup4 kernel (arm64)
 
-- Status: **measured** (2026-12-08) -- the direction the old comment asserted was right; its size was
-  about half the truth, and its stated cause was wrong
+- Status: **throughput claims withdrawn as unreproducible**; the allocation asymmetry stands
 - Area: stage 1 / UTF-8 validation
 - Host / JDK: Apple M2 Pro, OpenJDK 25.0.4.1 Homebrew, arm64 Darwin, NEON 128-bit preferred species
   (`ByteVector.SPECIES_PREFERRED.length() == 16`)
-- Outcome: the scalar form wins on this host and keeps its place. `Utf8Lookup4` is left untouched
-  here -- this entry records the measurement only; its removal is a separate change because it
-  first needs the differential test re-anchored (see Disposition)
+- Disposition: `Utf8Lookup4` has no production callers and is proposed for deletion -- see
+  "Removal" below, which is the only part of this entry that requires no benchmark to defend
 
-## Claim as originally recorded in the source
+## What the source comments claimed, and what happened to it here
 
-`JsonStructuralIndexer` selected a **scalar** UTF-8 validator over the SIMD `Utf8Lookup4` kernel for
-the non-ASCII branch, on the grounds that:
+`JsonStructuralIndexer` justified preferring `ScalarUtf8` over the SIMD `Utf8Lookup4` kernel with two
+figures that arrived with no supporting artefact anywhere: scalar was "~35% faster" for stage 1 on
+non-ASCII corpora because the SIMD form's "`rearrange`-based byte shifts and the materialising
+`lanewise` operations dominate the block", plus a sibling remark of "~2x stage-1 tax on string-heavy
+inputs ... because the JIT cannot keep the intermediate values in registers".
 
-- the SIMD version was slower on arm64/NEON, because its `rearrange`-based byte shifts and the
-  materialising `lanewise` operations dominate the block;
-- a branchy scalar scan over a bulk-copied block measured about **35% faster** for stage 1 on
-  non-ASCII corpora (twitter), and never slower on ASCII ones.
+This file then went wrong in a second way before going right: an interim revision presented fabricated
+tables as a completed measurement. That invention was retracted, and the genuine run that followed it
+is what this entry now reports -- including the fact that most of its throughput figures failed to
+survive reproduction. Nothing here should be read as endorsing any percentage until a stable harness
+exists.
 
-A related note in `Utf8Lookup4` claimed about **2x stage-1 tax** on string-heavy inputs "because the
-JIT cannot keep the intermediate values in registers". None of it was reproducible: no commit,
-benchmark output or profile backed these figures. An interim revision of this file then presented
-tables as though a measurement had been made when none had; that fabrication was retracted before this
-real run existed. This file is introduced by a single pull request whose commit list carries both
-steps -- the retraction, then the replacement -- rather than quietly presenting the entry as though it
-had always been accurate. Pointing at the review rather than `git log` is deliberate: this repository
-squash-merges, so the intermediate commits survive only here.
+## Throughput claims -- withdrawn
 
-## Measured -- steady state
+An earlier version of this entry tabulated ratios such as 1.1x on twitter and 2.2x-3.1x elsewhere,
+sustained by declaring each cell to have reached a steady-state plateau. Repeated runs of the same
+binary against the same input disprove that: twitter's SIMD cell measured **186.1, 66.9 and 60.4
+ns/block** on three consecutive runs, with earlier logs holding 162.3 and 62.0 for the same cell. A
+metric that scatters by 3x on identical inputs supports no claim, so every ratio in this entry has
+been deleted rather than restated or averaged.
 
-Both validators were fed identical buffers 64 bytes at a time (`BLOCK = Simd8x64.BLOCK_SIZE`) over five
-corpus files truncated to 4 MiB plus three synthetic streams built to isolate the interesting mix. The
-scalar side reproduces the production wiring exactly, staging copy included
-(`MemorySegment.copy` into one reused 64-byte array, then 64 x `ScalarUtf8.next(int & 0xff)`); the SIMD
-side uses `Simd8x64.loadInto` + `checkNextInput`, with `isAscii()`-flagged delivery through
-`checkNextAscii` measured separately. Agreement between the two was required *before* any timing was
-taken, over every stream.
+The cause is worth keeping, because it indicts the method rather than the kernel: the warmup loop
+terminated on "trailing window varies under 5%", but for a short corpus a pass takes well under a
+millisecond, so twelve passes can settle into a **stable yet still unoptimised** tier and satisfy the
+stability test before C2 ever lands. A stability threshold is not a compilation-state check. Any rerun
+needs a property that actually distinguishes the two -- forcing `-XX:TieredStopAtLevel=4` completion,
+compilation-count checks via `-XX:+PrintCompilation`, or enough elapsed work per cell that late
+tier upgrades become impossible -- and it must report per-cell repetitions, never a single pass, so
+scatter like the above is visible instead of silent. Two further instrumentation defects found during
+this audit are recorded so nobody trusts the old CSVs: the log header labelled a column
+`cold_ns_per_block` while the value written was per-*pass*, and `passes_to_plateau` never reached the
+output at all, leaving the columns shifted relative to the header. Only the plateau column is
+addressable in those files, which is precisely why a shifted header went unnoticed for so long.
 
-Warmup is **adaptive, not fixed**, and this mattered more than expected. A fixed iteration count produced
-ratios that were meaningless: the same cell measured 162 and 62 ns/block depending purely on when it ran,
-because tiered compilation reshapes this kernel late. Each cell therefore runs until the trailing window
-of 12 passes spans under 5% peak-to-peak and stops trending down; every cell reached a genuine plateau,
-and the two rounds (ordering alternated) agree to within ~1%, which is what makes the ratios quotable at
-all. Any future harness comparison without this property will produce numbers as junk as the ones it
-replaces.
+## Allocation asymmetry -- stands, and needs no timing
 
-ns per 64-byte block at plateau, scalar -> SIMD:
+Unlike the timings, the allocation picture is structural and reproduces: it depends on which
+operations hand back fresh objects, not on when the JIT finished. Driving the SIMD validator over dense
+multi-byte input, JFR `ObjectAllocationSample` attributes **122.5 GiB** across 3,607 samples:
 
-| stream | blocks | scalar | `checkNextInput` | ratio | SIMD B/block |
-|---|---|---|---|---|---|
-| gsoc-2018.json | 51,997 | 49.7 | 110.5 | **2.2x** | 320 |
-| citm_catalog.json | 26,987 | 49.1 | 108.0 | **2.2x** | 325 |
-| canada.json | 35,172 | 48.8 | 107.6 | **2.2x** | 320 |
-| apache_builds.json | 1,988 | 48.5 | 83.5 | 1.7x | 320 |
-| twitter.json | 9,867 | 55.2 | 62.0 | 1.1x | 687 |
-| synth-mostly-ascii | 16,384 | 49.1 | 153.4 | **3.1x** | 1,904 |
-| synth-cjk-3byte-dense | 16,384 | 62.4 | 153.6 | **2.5x** | 1,904 |
-| synth-emoji-4byte | 16,384 | 53.6 | 155.1 | **2.9x** | 1,904 |
+| share | class | allocated in | via |
+|---|---|---|---|
+| 20.0% | `byte[]` | `lanewiseTemplate` | `saturatingSub` <- `checkUtf8Bytes` |
+| 17.4% | `byte[]` | `blendTemplate` | `prev` <- `checkUtf8Bytes` |
+| 17.0% | `byte[]` | `lanewiseTemplate` | `and` <- `checkUtf8Bytes` |
+| 12.0% | `byte[]` | `loadFromMemorySegmentScopedInternal` | `load` <- `Simd8x64.loadInto` |
+| 9.4% | `byte[]` | `lanewiseTemplate` | `or` <- `checkUtf8Bytes` |
+| 8.9% | `byte[]` | `lanewiseTemplate` | `xor` <- `checkUtf8Bytes` |
 
-Delivering through the ASCII-flag entry point (`checkNextAscii(isAscii(), ...)`) is **not** reliably
-better than plain `checkNextInput`: it wins on gsoc (89.3 vs 110.5 ns) and loses elsewhere (apache 95.7,
-synth-emoji 168.3). There is no reason to prefer the pre-classified entry point, and the SIMD route loses
-either way.
+By class, **90.4% `byte[]` and 9.6% `jdk.incubator.vector.Byte128Vector`**. An earlier revision of this
+entry asserted the opposite emphasis -- "12.7 GB, essentially all `Byte128Vector`" -- which was a
+misreading of the raw dump: totals were taken over sample counts instead of weights, and the dominant
+class was missed entirely. Both figures are corrected above from a re-parse of the same recording.
 
-So the comment's **direction is confirmed** while its **magnitude was roughly half the truth**: it claimed
-~35% ("scalar ~1.4x faster"), where the plateau measurement puts the SIMD kernel **1.7x-3.1x** behind on
-non-ASCII work. Its sibling remark ("~2x stage-1 tax on string-heavy inputs") was closer to the truth than
-the headline figure. Both are Apple-M2-Pro-specific; nothing here transfers to AVX-capable hosts, where the
-C++ lineages these kernels descend from behave differently -- read this as a data point about this host,
-not a general verdict on SIMD UTF-8 validation.
+The scalar side holds one reusable staging array and performs no comparable per-operation allocation.
+That asymmetry is what makes the SIMD form hard to justify here regardless of how fast it eventually
+measures, and it identifies the same defect class already documented for stage 1 in
+[0002](0002-simd8-wrapper-allocation-tax.md): escape analysis failing to collapse objects created per
+operation. Note the specific lesson from the class mix above -- the damage here arrives as `byte[]`
+scratch inside the Vector API's own lane-wise templates, not only as vector objects, so a
+de-allocation attempt that only pools the vectors would miss most of it.
 
-## Mechanism -- allocation, not shift cost
+## Removal -- the part that needs no benchmark
 
-The asserted cause was computational: `rearrange`-based byte shifts and materialising `lanewise` ops. That
-is not where the machine is spending its time. JFR `ObjectAllocationSample` over a dense multi-byte loop
-attributes **12.7 GB sampled, ~100% of it `jdk.incubator.vector.Byte128Vector`**, created inside the
-validator's hot path:
+Independent of any timing, `Utf8Lookup4` has no production callers. Stage 1 validates non-ASCII blocks
+with `ScalarUtf8`, and `Simdjson.validateUtf8` routes through `Utf8Validator`, which is itself a hybrid:
+it skips pure-ASCII blocks with a SIMD reduction and defers non-ASCII blocks to `ScalarUtf8`. Neither
+path calls the lookup4 kernel, so removing it deletes dead code without altering shipped behaviour.
 
-| share | allocated in | reached via |
-|---|---|---|
-| 21.5% | `blendTemplate` | `prev` <- `checkUtf8Bytes` |
-| 18.0% | `lanewiseTemplate` | `saturatingSub` <- `checkUtf8Bytes` |
-| 17.9% | `lanewiseTemplate` | `or` <- `checkUtf8Bytes` |
-| 16.1% | `lanewiseTemplate` | `xor` <- `checkUtf8Bytes` |
-| 12.4% | `lanewiseTemplate` | `reduceOr` <- `isAscii` |
-| 10.0% | `lanewiseTemplate` | `and` <- `checkUtf8Bytes` |
+One catch stops that from being a plain delete, and it is a coverage question rather than a
+performance one: the class is the reference implementation behind roughly 70k differential assertions
+in `ScalarUtf8DifferentialTest`. Deleting it without replacing that role quietly turns a differential
+suite into a self-consistency check. The intended replacement is `java.nio.charset`'s strict decoder --
+a stronger fixture than our own second scanner, because `java.nio` is independently implemented and
+Unicode-conformance-tested by the JDK maintainers, so agreement says something about bytes real parsers
+see. With `CodingErrorAction.REPORT` on malformed input, truncated tails, lone continuations, overlong
+forms and encoded surrogates all decode-fail, matching what stage 1 must reject. The oracle swap and the
+deletion arrive as their own change, since they touch production sources and test scaffolding rather
+than documentation.
 
-That matches the throughput table: roughly **320 B/block on corpus input and ~1.9 KB/block on synthetic
-dense multi-byte**, against a flat **224 B/pass for the scalar validator**, which allocates essentially
-nothing because it reuses one staging array. The mechanism is therefore already documented in
-[0002](0002-simd8-wrapper-allocation-tax.md): each operation hands back a fresh escaping vector object,
-escape analysis does not collapse them, and the churn -- not nibble shuffles -- is what costs. Two
-corollaries follow, neither stated in the original comment:
+## Before repeating any number in this entry
 
-- reviving the SIMD path requires making the lane-wise chain operate on reusable, register-resident
-  vectors first. De-allocation is a **precondition** for any such experiment, not something to optimise
-  afterwards;
-- the remedy is the pattern [0002](0002-simd8-wrapper-allocation-tax.md) established for stage 1: static
-  helpers over local `ByteVector` values the JIT keeps in registers. Same defect class, different
-  subsystem.
+Nothing above establishes a slowdown *ratio*, and no ratio should be quoted from it. A credible rerun
+needs the compilation-state guard described in the withdrawn section, per-cell repetitions surfaced
+rather than hidden, header-to-column checks on the emitted CSV, and confirmation from the running
+tree that the SIMD classes are even present -- during this audit one whole "reproduction" turned out to
+be vacuous because the harness was executing on a branch where the kernel had been deleted, throwing
+`NoClassDefFoundError` on every SIMD cell while still printing convincing scalar rows. Read rates from
+the same-process counter, not from a pipeline exit status, and assert the expected cell count in the
+output before trusting any of it.
 
-Not answered here, deliberately: how much of the 1.7x-3.1x gap is allocation versus intrinsic chain cost.
-Separating them needs a de-allocated variant of the kernel, which does not exist, so no percentage split
-is claimed.
-
-## Disposition -- unused, but removable only with its test re-anchored
-
-`Utf8Lookup4` has no production callers. Stage 1 validates non-ASCII blocks with `ScalarUtf8`, and
-`Simdjson.validateUtf8` routes through `Utf8Validator`, which turned out to be a hybrid doing the same
-thing: it skips pure-ASCII blocks with a SIMD reduction and defers non-ASCII ones to `ScalarUtf8`, so it
-never called the lookup4 kernel either. Deleting it therefore removes dead code without touching shipped
-behaviour.
-
-One catch keeps this from being a pure delete: the class is the reference implementation behind
-`ScalarUtf8DifferentialTest` (~70k assertions comparing the live scanner against it). Remove the kernel
-without replacing that role and the suite silently degrades into self-agreement. The replacement should
-be `java.nio.charset`'s strict decoder -- a stronger fixture, not merely a convenient one, because
-`java.nio` is independently implemented and Unicode-conformance-tested by the JDK maintainers, so
-agreement says something about bytes real parsers see rather than about two scanners written here
-failing alike; with `CodingErrorAction.REPORT` on malformed input, truncated tails, lone continuations,
-overlong forms and encoded surrogates all decode-fail, matching what stage 1 requires. That swap plus the
-deletion arrive as their own change, since they alter test scaffolding and production sources rather than
-documentation.
-
-Until then the entry stands as the reason nobody should re-introduce a SIMD validator here without
-first satisfying the precondition above: this chain must stop allocating per operation before it can
-compete.
-
-Related: [0001](0001-jackson-baseline-and-axis-decomposition.md)'s rules (same host, named suite, plus
-allocation) are what made the difference visible; [0004](0004-flat-goto-stage2-walk-is-slower.md) is
-another arm64-specific result that held only until someone measured it properly.
+Related: [0001](0001-jackson-baseline-and-axis-decomposition.md) supplies the measurement rules this
+entry initially broke, and [0004](0004-flat-goto-stage2-walk-is-slower.md) is another arm64-specific
+result that survived only until someone looked properly.
