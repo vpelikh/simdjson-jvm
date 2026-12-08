@@ -73,8 +73,9 @@ public final class DomParserImpl implements AutoCloseable {
     //
     // A C++-style flat walk driven by an is_array-equivalent was implemented and benchmarked;
     // it is consistently slower (the per-token `switch (state)` indirect dispatch costs more than
-    // the recursion it replaces). See OPTIMIZATION-FINDINGS.md. Do not re-add is_array unless the
-    // walk becomes flat.
+    // the recursion it replaces). Recorded (with its provenance caveat) in
+    // docs/perf/004-flat-goto-stage2-walk-is-slower.md. Do not re-add is_array unless the walk
+    // becomes flat.
 
     /** Buffer passed to stage 1. */
     private MemorySegment buf;
