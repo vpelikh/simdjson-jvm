@@ -118,9 +118,32 @@ public final class DomElement implements Comparable<DomElement> {
      * @return the {@link ElementType}
      */
     public ElementType type() {
-        TapeType tapeType = tape.tapeRefType();
+        return elementTypeAt(tape);
+    }
+
+    /**
+     * The {@link ElementType} of the tape entry {@code ref} points at: the same mapping
+     * {@link #type()} performs, exposed so tape-level callers can dispatch without materialising an
+     * element view. Single source of truth for both the view API and {@link DomCursor}.
+     *
+     * @param ref a tape reference to an element
+     * @return the element's {@link ElementType}
+     */
+    static ElementType elementTypeAt(TapeRef ref) {
+        return elementTypeAt(ref.tapeRefType());
+    }
+
+    /**
+     * The {@link ElementType} a tape tag maps to — the one mapping behind {@link #type()}, exposed so
+     * a caller holding only a tape segment and a slot (see {@link DomCursor#type()}) can dispatch
+     * without allocating a reference for the node it is standing on.
+     *
+     * @param tapeType the tag of a tape entry
+     * @return the element's {@link ElementType}
+     */
+    static ElementType elementTypeAt(TapeType tapeType) {
         if (tapeType == TapeType.FALSE_VALUE) {
-            return ElementType.BOOL;
+            return ElementType.BOOL;             // booleans share a tag pair; TRUE maps through the switch
         }
         return tapeTypeToElementType(tapeType);
     }
@@ -563,6 +586,22 @@ public final class DomElement implements Comparable<DomElement> {
      */
     public Document document() {
         return tape == null ? null : tape.doc();
+    }
+
+    /**
+     * A {@link DomCursor} positioned on this element, for traversals that should not materialise a
+     * view per visited node.
+     *
+     * <p>C++ equivalent: taking {@code element} by value and iterating it — here, one mutable position
+     * per traversal instead of an object graph per element. The returned cursor borrows this
+     * parser's buffers, so (like every view here) it is invalidated by the next parse; allocate one
+     * per traversal, or reuse a single instance through {@link DomCursor#reset(DomElement)}.
+     *
+     * @return a cursor sitting on this element
+     * @see DomCursor
+     */
+    public DomCursor cursor() {
+        return new DomCursor(this);
     }
 
     /**
