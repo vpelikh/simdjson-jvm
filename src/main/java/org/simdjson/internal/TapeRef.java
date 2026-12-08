@@ -21,6 +21,86 @@ import java.nio.ByteOrder;
  */
 public record TapeRef(Document doc, long jsonIndex) {
 
+    // ---------------------------------------------------------------------------------------------
+    // Static, allocation-free tape primitives.
+    //
+    // The instance accessors below are thin views over these, so the tape layout rules live in
+    // exactly one place. Callers that walk the tape *structurally* — see org.simdjson.dom.DomCursor —
+    // use these directly: building a TapeRef per visited node would allocate on every step of a
+    // traversal, which is precisely what the cursor exists to avoid.
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * The raw 64-bit entry at {@code slot}.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index
+     * @return the entry word
+     */
+    public static long entryAt(MemorySegment tape, long slot) {
+        return tape.get(ValueLayout.JAVA_LONG, slot * 8);
+    }
+
+    /**
+     * The type tag of the entry at {@code slot}.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index
+     * @return the entry's tape type
+     */
+    public static TapeType typeAt(MemorySegment tape, long slot) {
+        return TapeType.fromTag((int) (entryAt(tape, slot) >>> 56));
+    }
+
+    /**
+     * The 56-bit payload of the entry at {@code slot}.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index
+     * @return the payload word
+     */
+    public static long valueAt(MemorySegment tape, long slot) {
+        return entryAt(tape, slot) & TapeConstants.JSON_VALUE_MASK;
+    }
+
+    /**
+     * The slot of the closing entry of the container opened at {@code slot} (its payload).
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index of a {@code START_ARRAY}/{@code START_OBJECT} entry
+     * @return the matching close slot
+     */
+    public static int matchingBraceAt(MemorySegment tape, long slot) {
+        return (int) valueAt(tape, slot);
+    }
+
+    /**
+     * The saturated child count stored in the upper 24 bits of the entry at {@code slot}.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index of a container opener
+     * @return the child count, capped at {@code 0xFFFFFF}
+     */
+    public static int scopeCountAt(MemorySegment tape, long slot) {
+        return (int) ((entryAt(tape, slot) >>> 32) & TapeConstants.JSON_COUNT_MASK);
+    }
+
+    /**
+     * The slot just past the element whose header sits at {@code slot}, following the C++ switch:
+     * containers jump straight to their closer, exact numerics carry a second slot.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index of the element header
+     * @return the slot of the following element
+     */
+    public static long afterElementAt(MemorySegment tape, long slot) {
+        return switch (typeAt(tape, slot)) {
+            case START_ARRAY, START_OBJECT -> matchingBraceAt(tape, slot);
+            case UINT64, INT64, DOUBLE -> slot + 2;
+            default -> slot + 1;
+        };
+    }
+
     /**
      * Whether this reference points at index 1, the tape's document root slot.
      *
@@ -76,7 +156,7 @@ public record TapeRef(Document doc, long jsonIndex) {
      * @return the tape type
      */
     public TapeType tapeRefType() {
-        return TapeType.fromTag((int) (tapeEntry() >>> 56));
+        return typeAt(doc.tape(), jsonIndex);
     }
 
     /**
@@ -85,7 +165,7 @@ public record TapeRef(Document doc, long jsonIndex) {
      * @return the payload
      */
     public long tapeValue() {
-        return tapeEntry() & TapeConstants.JSON_VALUE_MASK;
+        return valueAt(doc.tape(), jsonIndex);
     }
 
     /**
@@ -94,17 +174,7 @@ public record TapeRef(Document doc, long jsonIndex) {
      * @return the next tape index
      */
     public long afterElement() {
-        switch (tapeRefType()) {
-            case START_ARRAY:
-            case START_OBJECT:
-                return matchingBraceIndex();
-            case UINT64:
-            case INT64:
-            case DOUBLE:
-                return jsonIndex + 2;
-            default:
-                return jsonIndex + 1;
-        }
+        return afterElementAt(doc.tape(), jsonIndex);
     }
 
     /**
@@ -149,14 +219,26 @@ public record TapeRef(Document doc, long jsonIndex) {
      * null check.
      */
     public boolean isNullOnTape() {
-        return tapeEntry() == TAPE_NULL;
+        return isNullAt(doc.tape(), jsonIndex);
+    }
+
+    /**
+     * Whether the entry at {@code slot} is the {@code null} literal, checked as the full tagged word
+     * exactly as {@link #isNullOnTape()} does.
+     *
+     * @param tape the document's tape segment
+     * @param slot the tape index
+     * @return {@code true} if the entry is {@code null}
+     */
+    public static boolean isNullAt(MemorySegment tape, long slot) {
+        return entryAt(tape, slot) == TAPE_NULL;
     }
 
     /**
      * The tape index of the matching close of an array/object scope (the payload).
      */
     public int matchingBraceIndex() {
-        return (int) tapeValue();
+        return matchingBraceAt(doc.tape(), jsonIndex);
     }
 
     private static boolean isExactNumeric(TapeRef ref) {
@@ -232,7 +314,7 @@ public record TapeRef(Document doc, long jsonIndex) {
      * The saturated element count stored in the upper 24 bits of a start-container entry.
      */
     public int scopeCount() {
-        return (int) ((tapeEntry() >>> 32) & TapeConstants.JSON_COUNT_MASK);
+        return scopeCountAt(doc.tape(), jsonIndex);
     }
 
     /** Read the 64-bit value stored one entry past this one (used for int64/uint64/double payloads). */
