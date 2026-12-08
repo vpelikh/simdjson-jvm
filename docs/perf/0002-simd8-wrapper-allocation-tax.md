@@ -3,9 +3,9 @@
 - Status: landed (the static-helper rewrite shipped; see `Simd8`'s class javadoc)
 - Area: stage 1 / Vector API shim layer
 - Provenance: figures recorded in [`src/jmh/BENCHMARKS.md`](../../src/jmh/BENCHMARKS.md) ("Allocation
-  diagnostics") alongside the shipped diagnostic; **not re-measured when this file was written**, so
-  treat the exact ns/block as historical. The direction of the result is corroborated by why
-  `Simd8` looks the way it does today.
+  diagnostics") alongside the shipped diagnostic; **re-measured 2026-12-08 against paired worktrees at `30eb622^` and `30eb622`**;
+  the kernel figures reproduced within ~8% (see "Re-measured" below), so they are no longer
+  treated as folklore-only
 
 ## Finding
 
@@ -32,6 +32,47 @@ Both produce bit-identical masks, so the difference was pure representational ov
 so the stage-1 kernel stays in locals/registers with zero per-operation allocation. See the
 "why static, not an instance wrapper?" paragraph in
 [`Simd8`](../../src/main/java/org/simdjson/vector/Simd8.java).
+
+## Re-measured (paired trees around `30eb622`, Apple M2 Pro, JDK 25.0.4.1)
+
+The claim turned out to be checkable after all, in two independent ways. Method: detached worktrees at
+`30eb622^` (boxed `Simd8`, one `private final ByteVector value`) and `30eb622` (static helpers), the
+shipped `AllocationDiagnostics` run identically in both, plus a whole-document `Stage1Benchmark`
+comparison under `-prof gc` with arm order alternated.
+
+Kernel level, the recorded figures reproduce closely:
+
+| lane | boxed `Simd8` | static / raw chain |
+|---|---|---|
+| classification kernel | **52.63 ns/block, 483 B/block** | **10.25 ns/block, 0 B/block** |
+| implied speedup | **5.13x** | (recorded claim: ~4.7x) |
+| masks produced | bit-identical: 0 / 9,867 mismatches | same |
+
+Per-operation allocation, boxed side: `Simd8.or + anyBitSet` 32 B, `or + and + anyBitSet` 64 B,
+`prev + anyBitSet` 32 B, `lookup16 + anyBitSet` 32 B -- every one **0.0 B** on the static side, where
+raw `ByteVector` measures 0.0 B as well. On the shipped tree the helpers also cost nothing relative to
+hand-written raw code (helpers 10.02 ns/block vs raw 11.94 ns/block, i.e. ratio 0.84x -- the shim layer
+is now free, and marginally faster than the "raw" reference).
+
+Whole-document stage 1 tells a narrower story than the kernel number suggests, and mixing the two scopes
+would overstate the result:
+
+| stage-1, twitter.json (631,515 B = 9,867 blocks) | boxed | static |
+|---|---|---|
+| throughput | 579-602 ops/s | 713-789 ops/s |
+| allocation | 16.29 MB/op (**~25.8x** input size) | 6.8-8.1 MB/op (**~11-13x**) |
+
+So the historical "~20-28x the input size" figure matches the **boxed** pipeline measured today almost
+exactly, and the refactor removed about half of whole-stage-1 allocation while the kernel-level tax went
+to zero. It did not make stage 1 allocation-free: what remains is Vector API mask and shuffle scratch
+that has nothing to do with wrapper objects -- see [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md),
+which found ~90% of surviving stage-1 bytes are `byte[]` materialized inside the Vector API's own
+templates. Quoting the kernel's 5.13x as a stage-1 speedup would confuse scope with magnitude: whole
+stage 1 gained roughly 1.2-1.3x, because the classification chain is a minority of its time.
+
+Limits: single host and JDK, one fork per arm, two alternating rounds per configuration (stage-1
+allocation spread ~19% on the static side versus near-deterministic 16.29 MB/op on the boxed side);
+absolute throughput does not transfer across lane widths or JIT versions. No source changed.
 
 ## Lesson for next time
 
