@@ -18,6 +18,7 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 | [004](004-flat-goto-stage2-walk-is-slower.md) | Replacing the recursive stage-2 walk with a flat state machine lost | stage 2 / walk | dead end |
 | [005](005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`, cloning the enum array per element | dom navigation | landed |
 | [006](006-zmij-digit-core-no-allocation-per-number.md) | Shortest-decimal rendering allocated per formatted number | numbers | landed (no JMH delta recorded) |
+| [007](007-eager-key-decoding-in-dom-iteration.md) | Iterating object values decoded every member name eagerly, so the lazy DOM allocated more than Jackson's eager tree build | dom navigation | landed |
 
 ## Conventions
 
