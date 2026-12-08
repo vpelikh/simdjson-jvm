@@ -75,3 +75,39 @@ What remains of the walk tax is the per-element `TapeRef`/`DomElement` view hand
 from this one, and the reason the arm still trails `jackson_tree` on twitter despite allocating about a
 third as much. Related: [0005](0005-tapetype-fromtag-cloned-values.md) (same subsystem, hidden per-element
 work found the same way), [0006](0006-zmij-digit-core-no-allocation-per-number.md).
+
+## Independently confirmed on today's tree (2026-12-08, Apple M2 Pro, JDK 25.0.4.1)
+
+The original figures came from the change's own before/after commits, which cannot be re-run without
+reconstructing the eagerly-decoding iterator. What can be measured directly on the shipped tree is the
+thing eager decoding used to cost every member: forcing `KeyValuePair#key()` versus never calling it.
+Both arms walk the same parsed document with identical traversal order, cursor work and wrapper
+construction, and fresh pairs arrive from the iterator each pass -- which matters, because the deferred
+key is cached per pair, so reusing pairs would time a cache hit and quietly understate the cost. The
+difference between arms therefore attributes to key materialization alone. Median over 41 samples after
+an unconditional 400-pass warm-up (an early-exit stability test timed arms at different JIT tiers and
+produced impossible spreads on structurally similar walks):
+
+| corpus | object members | key decode ns/member | key Strings B/member | walk-time inflation |
+|---|---|---|---|---|
+| twitter.json | 13,345 | +24.89 | +88.6 | +182% |
+| citm_catalog.json | 25,869 | +15.82 | +75.2 | +27% |
+| gsoc-2018.json | 18,960 | +36.74 | +77.3 | +378% |
+
+The mechanism holds up: eagerly materializing names costs roughly **75-90 bytes and 16-37 ns per
+member**, in exchange for nothing a values-only walk needs. Decode time scales with key length (gsoc's
+long keys triple citm's cheap ones), while the allocation cost is near-constant per name -- two
+identical objects (`String` plus its backing copy) regardless of content. The walk-time inflation column
+varies wildly (+27% to +378%) precisely because it divides by a baseline that differs per document:
+citm's walk is dominated by other work, so identical absolute per-member cost shows up diluted there and
+enormous on gsoc. Read the absolute per-member columns, not the percentage.
+
+This corroborates the direction of the historical result rather than reproducing its arithmetic: those
+figures were A/B across reconstructed pipeline states including wrapper-elimination effects, whereas
+this measures one isolated mechanism on the shipped tree. Both point the same way -- a walk that never
+touches names should not pay for them -- and the ~75-90 B/member explains how navigation went from
+allocating more per parse than Jackson's whole tree build to less.
+
+Scope limit worth stating: forcing `key()` here measures materialization *cost*, not the API decision.
+A caller that legitimately needs every name still pays this either way; deferring merely stops charging
+callers who never ask. Scratch harness lives under `build/keyab/` and is not committed.
