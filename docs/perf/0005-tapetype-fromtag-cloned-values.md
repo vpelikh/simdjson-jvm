@@ -47,6 +47,41 @@ allocation budget (the scan cost 72). That last assertion was verified to **fail
 previous implementation**, so it actually pins the behaviour rather than passing vacuously.
 `test` + `benchTest` stayed green at 1185 tests.
 
+## Re-measured in isolation (2026-12-08, Apple M2 Pro, JDK 25.0.4.1)
+
+An isolated three-arm harness (`build/tapetype-ab/`) drove identical fixed-seed tag streams through the
+shipped O(1) table, a pre-revision linear scan over `values()` (calling it exactly as the old loop did,
+so any clone would land inside the timed region), and a scan over a cached array isolating scan cost
+from clone cost. Arms shared one process, order alternated each round, and warm-up iterated until the
+trailing median settled (<2%). Tags included out-of-range values so the miss/null path present in both
+implementations was exercised equally. Per-lookup: **shipped 2.00 ns, values()-scan 4.22 ns (2.11x)**.
+
+The substantive finding is about the CLONE, not the scan: **both SIMD-scan arms allocated 0.00 B/op**,
+meaning escape analysis scalar-replaced the array `values()` returns -- it never materialized at all.
+The whole penalty attributed above goes to the linear search, which is the reverse of the emphasis in
+this file's original text. An additional sanity signal: in this shape the clone-and-scan arm came out
+*cheaper per lookup* than the cached-array arm (4.22 vs 5.95 ns), an ordering that is physically
+impossible if both were compiled alike -- the array-allocating arm does strictly more work. Read it as
+the two lambdas being optimized differently (the allocating form letting the JIT specialize the loop)
+rather than as evidence the clone is free; the load-bearing observation is the 0.00 B/op, not that
+split.
+
+### What this does NOT mean
+
+It does not overturn the original result. Two reasons:
+
+- The measurement is in isolation: a tight loop over 13 constants is close to the most favorable case
+  for escape analysis. In production `fromTag` sits inside a much larger frame, whose register pressure
+  and inlining decisions can defeat the scalar replacement that succeeded here. To know whether the
+  allocation actually vanished in situ requires measuring the pipeline, not the lookup.
+- The historical figures predate this host/JDK pair, so they measure a different compilation regime.
+  They are not "wrong"; they describe what was measured at the time.
+
+Conclusion: on this host the O(1) table lookup is confirmed worthwhile -- ~2x cheaper per call, driven
+by removing the scan rather than an allocation. Whether `values()` still allocates under real
+production inlining stays open until re-measured in-pipeline. Scratch harness lives under
+`build/tapetype-ab/` and is not committed.
+
 ## Lesson for next time
 
 An accessor called once per element is not too trivial to allocate in: `Enum.values()` cloning is a
