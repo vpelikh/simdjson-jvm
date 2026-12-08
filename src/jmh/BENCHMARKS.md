@@ -128,6 +128,7 @@ directly comparable.
 | `JacksonParseBenchmark` | full-document parse + read every scalar, `@Param file` over twitter/citm/gsoc/numbers | `simdjson_dom` (reference), `simdjson_ondemand`, `jackson_tree` (`ObjectMapper.readTree` + walk), `jackson_stream` (`JsonParser.nextToken()` loop) |
 | `JacksonMaterializeBenchmark` | raw pipeline **without traversal**: bytes → each library's canonical model; arms cross-validated on root arity (`simdjson_dom` ↔ `jackson_tree`) | `simdjson_dom` (reference), `jackson_tree` |
 | `JacksonTopTweetBenchmark` | the C++ `top_tweet` workload end-to-end (find max `retweet_count <= 60`, read text + author) | `dom`, `ondemand` (as in `TopTweetBenchmark`), `jackson_tree` (tree navigation), `jackson_pojo` (`readValue` into records — Jackson's flagship data-binding path) |
+| `DomTraversalBenchmark` | *representation probe*: what does handing out an escaping `DomElement` per node cost, with parsing excluded from the timed region (see "what does the view-based DOM cost at traversal time?" below) | `viewsRecursive` (reference: foreach over `DomArray`/`DomObject`), `cursorPreorder` (`DomCursor`, stepped over raw tape slots) |
 
 Why both a traversal suite and a traversal-free one: `JacksonParseBenchmark` exercises each
 library's public read API per element, so simdjson-jvm's lazily-materialised DOM views are
@@ -138,7 +139,40 @@ metadata — the apples-to-apples pipeline measurement. Caveat for readers of `j
 counts tokens without touching payloads, and Jackson decodes string/number content lazily, so it
 acts as a structural-scan upper bound rather than an equal-work decode.
 
-Fairness rules baked into all three classes: inputs are prepared once per trial (padded buffers for
+**What does the view-based DOM cost at traversal time?** Comparing `JacksonParseBenchmark`'s
+`simdjson_dom` arm against `JacksonMaterializeBenchmark` attributes 3–16% of *whole-operation*
+throughput to traversal, but that delta divides traversal cost by a denominator that is almost all
+parsing, so it understates what a walk costs on its own. `DomTraversalBenchmark` parses once per
+trial and times only the walk; both arms compute the identical leaf count and `setup()` aborts the
+run if they disagree. JDK 25.0.4.1, Apple M2 Pro, `-f 2 -wi 5 -i 8`, same jar:
+
+| document | views → cursor (ops/s) | speed | B/op views → cursor | GC runs (views / cursor) |
+|---|---|---|---|---|
+| citm_catalog.json | 2,199 → 5,675 | **2.58×** | 1,097,867 → 593 | 111 / ≈0 |
+| twitter.json | 7,214 → 7,425 | +2.9% | 590,121 → 641 | 149 / ≈0 |
+| numbers.json | 16,432 → 13,364 | **0.81×** | 400,056 → 641 | 189 / ≈0 |
+
+The payoff is strongly shape-dependent, which is the honest reading:
+
+* **Garbage is removed, not reduced** — 600–1800× less, and the cursor's residual ~640 B/op is its
+  ancestor stack allocated once per cursor, independent of document size. Under sustained load that
+  converts directly into young-GC work: the view arm took 111–189 collections per trial, the cursor
+  arm none measurable.
+* **Deep object graphs favour the cursor** (citm 2.58×): there the view walk spends most of its time
+  building and discarding `KeyValuePair`/`DomObject`/iterator triples.
+* **Wide scalar arrays do not** (numbers 0.81×): stepping carries a branch per element that a tight
+  `DomArray` foreach does not, and TLAB bump allocation of short-lived views is genuinely cheap here.
+
+So `DomCursor` is an addition for long-lived/reused traversals and allocation-sensitive serving paths,
+not a replacement for `DomElement`: for a one-off sweep of a flat array the view API is still the
+right call. Both stay supported, and the choice is now priced rather than assumed. Reproduce:
+
+```bash
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -jar build/libs/simdjson-jvm-jmh.jar DomTraversalBenchmark -f 2 -wi 5 -i 8 -prof gc
+```
+
+Fairness rules baked into these classes: inputs are prepared once per trial (padded buffers for
 simdjson, exact-length byte arrays for Jackson — no memcpy counted for either side); parsers and
 the `ObjectMapper` are built in `@Setup` and reused (steady state, format caches warm); every arm
 computes the *same* quantity and non-reference arms are diffed against the simdjson DOM result in
