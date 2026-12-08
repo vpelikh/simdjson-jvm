@@ -14,7 +14,7 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 |---|---|---|---|
 | [0001](0001-jackson-baseline-and-axis-decomposition.md) | Library gaps conflate parse pipeline with traversal representation | benchmarking | methodology |
 | [0002](0002-simd8-wrapper-allocation-tax.md) | Per-operation vector wrapper allocation dominated stage 1 | stage 1 / vectors | landed |
-| [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md) | Scalar UTF-8 validation beat the vectorised lookup4 kernel on arm64 | stage 1 / utf-8 | claim UNVERIFIED -- see correction |
+| [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md) | Vectorised lookup4 UTF-8 validation cost 1.7x-3.1x more per block, all in escaping vector allocations | stage 1 / utf-8 | measured; removal proposed |
 | [0004](0004-flat-goto-stage2-walk-is-slower.md) | Replacing the recursive stage-2 walk with a flat state machine lost | stage 2 / walk | dead end |
 | [0005](0005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`, cloning the enum array per element | dom navigation | landed |
 | [0006](0006-zmij-digit-core-no-allocation-per-number.md) | Shortest-decimal rendering allocated per formatted number | numbers | landed, measured (-85% B/value; swap itself -54% ns/value) |
