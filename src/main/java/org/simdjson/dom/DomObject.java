@@ -21,7 +21,11 @@ import java.util.Objects;
  * object's {@code \{} start entry; it holds no parsing logic.
  *
  * <p>Iteration yields each field's unescaped {@link KeyValuePair#key()} and
- * {@link KeyValuePair#value()}, in the order they appear on the tape.
+ * {@link KeyValuePair#value()}, in the order they appear on the tape. The pair borrows the key's
+ * tape slot, so the key string is decoded on first use rather than per step: a walk that only
+ * reads values never decodes a key, and a walk that filters on one can compare it without decoding
+ * at all (see {@link KeyValuePair#keyEqualsBytes(byte[])} and {@link #atKey(String)}, which matches
+ * keys by byte comparison for the same reason).
  */
 public final class DomObject implements Iterable<KeyValuePair> {
 
@@ -368,12 +372,15 @@ public final class DomObject implements Iterable<KeyValuePair> {
             if (!hasNext()) {
                 throw new NoSuchElementException();
             }
-            TapeRef keyRef = new TapeRef(doc, index);
-            String key = keyRef.getString();
-            long valueIndex = keyRef.afterElement();
-            DomElement value = new DomElement(new TapeRef(doc, valueIndex));
-            index = value.tape().afterElement();
-            return new KeyValuePair(key, value);
+            // One step = one TapeRef + one DomElement + the pair. The key is NOT decoded here: the
+            // pair carries its tape slot (KeyValuePair.key()), so value-only walks allocate no
+            // String/byte[] per member -- see the profile-driven note on KeyValuePair. A string key
+            // occupies exactly one tape slot, hence value index = key index + 1 (same assumption as
+            // atKey above); the value's TapeRef doubles as the cursor step.
+            long keyIndex = index;
+            TapeRef valueRef = new TapeRef(doc, keyIndex + 1);
+            index = valueRef.afterElement();
+            return new KeyValuePair(doc, keyIndex, new DomElement(valueRef));
         }
 
         @Override

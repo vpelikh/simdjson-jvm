@@ -124,7 +124,10 @@ try (DomParser parser = new DomParser()) {
 ```
 
 **Iterating.** `DomArray` iterates forward and, via `reversed()`/`reverseIterator()`,
-allocation-free in reverse. `DomObject` iterates `KeyValuePair` records (unescaped key + value).
+allocation-free in reverse. `DomObject` iterates `KeyValuePair`s (unescaped key + value). The key is
+decoded on demand: a walk that only reads values never pays for the member names, and
+`keyLength()`/`keyEqualsBytes(utf8)` match a key straight off the tape without producing a `String`
+(the counterpart of C++'s zero-copy `std::string_view` key).
 
 ```java
 try (DomParser parser = new DomParser()) {
