@@ -1,4 +1,4 @@
-# 003. Scalar UTF-8 validation beat the vectorised lookup4 kernel on arm64
+# 0003. Scalar UTF-8 validation beat the vectorised lookup4 kernel on arm64
 
 - Status: landed design choice, **claim predates this directory** — needs re-measurement before
   being treated as current fact
@@ -29,7 +29,7 @@ JIT and Vector API have moved since it was written.
 ## What to do before acting on it
 
 Re-measure both kernels side by side on the current toolchain, per
-[001](001-jackson-baseline-and-axis-decomposition.md)'s rules (same host, stated JDK, named suite,
+[0001](0001-jackson-baseline-and-axis-decomposition.md)'s rules (same host, stated JDK, named suite,
 plus allocation):
 
 ```bash
@@ -42,5 +42,5 @@ Update this file with host/JDK/command and the outcome — including "the SIMD k
 which is a perfectly good result to record. If the SIMD path ever wins, this note is superseded by a
 new numbered file rather than edited away.
 
-See also [004](004-flat-goto-stage2-walk-is-slower.md) for another arm64-specific result that only
+See also [0004](0004-flat-goto-stage2-walk-is-slower.md) for another arm64-specific result that only
 holds until the next re-measurement.

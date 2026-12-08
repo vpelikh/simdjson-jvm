@@ -1,4 +1,4 @@
-# 002. A per-operation vector wrapper dominated stage 1 allocation
+# 0002. A per-operation vector wrapper dominated stage 1 allocation
 
 - Status: landed (the static-helper rewrite shipped; see `Simd8`'s class javadoc)
 - Area: stage 1 / Vector API shim layer
@@ -48,5 +48,5 @@ java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
 ```
 
 Prints allocation per operation (raw `ByteVector` = 0 B/op) and compares the two stage-1
-classification chains. Related: [005](005-tapetype-fromtag-cloned-values.md) is the same failure
+classification chains. Related: [0005](0005-tapetype-fromtag-cloned-values.md) is the same failure
 mode — hidden per-element allocation — found in the DOM read path instead of stage 1.

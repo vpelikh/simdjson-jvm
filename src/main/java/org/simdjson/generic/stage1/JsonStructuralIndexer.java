@@ -37,7 +37,7 @@ public final class JsonStructuralIndexer {
      * measured slower here on arm64/NEON (its {@code rearrange}-based byte shifts and materializing
      * {@code lanewise} ops dominate); a branchy scalar scan over a bulk-copied block is ~35% faster
      * stage-1 on non-ASCII corpora (twitter) and never slower on ASCII ones. Recorded (with its
-     * provenance caveat) in {@code docs/perf/003-stage1-scalar-utf8-beats-vector-lookup4.md}.
+     * provenance caveat) in {@code docs/perf/0003-stage1-scalar-utf8-beats-vector-lookup4.md}.
      */
     private final ScalarUtf8 utf8 = new ScalarUtf8();
     private final byte[] blockBytes = new byte[STEP_SIZE];

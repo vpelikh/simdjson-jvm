@@ -186,7 +186,7 @@ directly from the benchmark jar.
 
 ## Allocation diagnostics
 
-Reproducible diagnostic behind [docs/perf/002](../../docs/perf/002-simd8-wrapper-allocation-tax.md):
+Reproducible diagnostic behind [docs/perf/0002](../../docs/perf/0002-simd8-wrapper-allocation-tax.md):
 a per-operation `Simd8` vector wrapper allocated one object per SIMD operation, so stage 1
 allocated ~20-28x the input size.
 

@@ -1,4 +1,4 @@
-# 006. Shortest-decimal rendering allocated per formatted number
+# 0006. Shortest-decimal rendering allocated per formatted number
 
 - Status: landed — **no JMH delta was recorded**, so this file documents the change and the
   measurement still owed to it
@@ -44,9 +44,9 @@ unknown.
 
 So that nobody re-litigates the swap on vibes, and so the missing measurement is visible instead of
 implied. If a future run shows the digit-core swap was neutral or negative while the de-allocation was
-the real win, record that as a **new** numbered file and mark this one `superseded by NNN` — see the
+the real win, record that as a **new** numbered file and mark this one `superseded by NNNN` — see the
 [conventions](README.md#conventions).
 
-Related: [002](002-simd8-wrapper-allocation-tax.md) and
-[005](005-tapetype-fromtag-cloned-values.md) are the other two places where per-item allocation, not
+Related: [0002](0002-simd8-wrapper-allocation-tax.md) and
+[0005](0005-tapetype-fromtag-cloned-values.md) are the other two places where per-item allocation, not
 arithmetic, turned out to be the cost.

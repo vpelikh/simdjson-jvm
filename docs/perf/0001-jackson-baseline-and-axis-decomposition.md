@@ -1,4 +1,4 @@
-# 001. Split third-party comparisons into pipeline and traversal axes
+# 0001. Split third-party comparisons into pipeline and traversal axes
 
 - Status: methodology (in force for every perf finding below)
 - Area: benchmarking / third-party comparison

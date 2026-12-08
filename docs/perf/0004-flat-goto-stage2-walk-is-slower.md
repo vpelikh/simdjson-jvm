@@ -1,4 +1,4 @@
-# 004. A flat goto-style stage-2 walk lost to recursion
+# 0004. A flat goto-style stage-2 walk lost to recursion
 
 - Status: dead end (measured once; recorded from an in-code comment, no benchmark output retained)
 - Area: stage 2 / structural-index walk
@@ -29,7 +29,7 @@ repeat attempts, and the Java-specific reason it fails (the megamorphic indirect
 defeating the predictor, versus a call stack that already carries the continuation for free) is not
 visible without running it.
 
-Status caveat: like [003](003-stage1-scalar-utf8-beats-vector-lookup4.md), the measurement predates
+Status caveat: like [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md), the measurement predates
 this directory — no host, JDK, JMH invocation or delta was preserved, only the direction of the
 result. Treat it as strong prior knowledge, not as a number.
 

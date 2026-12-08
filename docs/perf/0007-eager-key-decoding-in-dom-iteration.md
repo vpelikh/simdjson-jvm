@@ -1,4 +1,4 @@
-# 007. Object iteration decoded every key eagerly, so a lazy DOM allocated more than Jackson
+# 0007. Object iteration decoded every key eagerly, so a lazy DOM allocated more than Jackson
 
 - Status: landed (`perf(dom): decode object keys on demand instead of per iteration step`, PR #6)
 - Commit: `5724558`
@@ -12,7 +12,7 @@
 
 `JacksonParseBenchmark`'s DOM arm allocated far more per parse than Jackson's *eager* tree build:
 2,100 kB against 1,560 kB per `twitter.json` parse. For a lazily materialised DOM — the design's whole
-premise, cf. [005](005-tapetype-fromtag-cloned-values.md) — spending *more* than an eagerly built graph
+premise, cf. [0005](0005-tapetype-fromtag-cloned-values.md) — spending *more* than an eagerly built graph
 during read access inverts the claim the representation makes. async-profiler put `TapeRef.getString` at
 **22.0% of CPU**, with `byte[]`/`String` among the hottest allocation sites.
 
@@ -44,7 +44,7 @@ allocation there isolate the gain to key decoding rather than host drift. Agains
 with no traversal, the walk tax falls 29.5%/36.2%/20.0% -> 6.4%/15.3%/2.8%; versus `jackson_tree` the arm
 moves 0.55 -> 0.73 (twitter), 0.65 -> 0.86 (citm), 0.56 -> 0.68 (gsoc) — and navigation allocates less
 than Jackson's tree build again (0.45 MB against 1.56 MB), restoring the premise that
-[005](005-tapetype-fromtag-cloned-values.md) had chipped at.
+[0005](0005-tapetype-fromtag-cloned-values.md) had chipped at.
 
 Re-profiling the walk arm confirms the mechanism rather than just the aggregate: `TapeRef.getString` gone
 (22.0% -> **0.0%** of CPU), `DomObject` iteration down from 24.0% to 3.8%, and `KeyValuePair` vanished
@@ -73,5 +73,5 @@ reaching for internals.
 
 What remains of the walk tax is the per-element `TapeRef`/`DomElement` view handoff — a separate question
 from this one, and the reason the arm still trails `jackson_tree` on twitter despite allocating about a
-third as much. Related: [005](005-tapetype-fromtag-cloned-values.md) (same subsystem, hidden per-element
-work found the same way), [006](006-zmij-digit-core-no-allocation-per-number.md).
+third as much. Related: [0005](0005-tapetype-fromtag-cloned-values.md) (same subsystem, hidden per-element
+work found the same way), [0006](0006-zmij-digit-core-no-allocation-per-number.md).

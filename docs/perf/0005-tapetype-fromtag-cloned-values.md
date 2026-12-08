@@ -1,4 +1,4 @@
-# 005. `TapeType.fromTag` scanned `values()`, cloning the enum array per element
+# 0005. `TapeType.fromTag` scanned `values()`, cloning the enum array per element
 
 - Status: landed
 - Area: DOM navigation (tape decoding)
@@ -36,7 +36,7 @@ aliasing onto the constant that happens to own its low byte.
 | gsoc-2018.json | within fork noise | 6,625 → **2,256** kB/op |
 
 Control that rules out general timing drift: the pipeline-only arm
-(`JacksonMaterializeBenchmark`, see [001](001-jackson-baseline-and-axis-decomposition.md)) stayed at
+(`JacksonMaterializeBenchmark`, see [0001](0001-jackson-baseline-and-axis-decomposition.md)) stayed at
 ~810 ops/s and decodes one tag per document, so the win is traversal-specific, as expected.
 
 ## Correctness pin
@@ -53,4 +53,4 @@ An accessor called once per element is not too trivial to allocate in: `Enum.val
 classic JVM example. And `-prof gc` alone was not enough — it reports a total without a call site,
 which is why this stayed invisible until the async-profiler attach recipe in
 [`src/jmh/BENCHMARKS.md`](../../src/jmh/BENCHMARKS.md) (Profiling) attributed the bytes to a method.
-Related failure mode, five layers away: [002](002-simd8-wrapper-allocation-tax.md).
+Related failure mode, five layers away: [0002](0002-simd8-wrapper-allocation-tax.md).
