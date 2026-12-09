@@ -13,12 +13,12 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 | # | Finding | Area | Status |
 |---|---|---|---|
 | [0001](0001-jackson-baseline-and-axis-decomposition.md) | Library gaps conflate parse pipeline with traversal representation | benchmarking | methodology |
-| [0002](0002-simd8-wrapper-allocation-tax.md) | Per-operation vector wrapper allocation dominated stage 1 | stage 1 / vectors | landed |
+| [0002](0002-simd8-wrapper-allocation-tax.md) | Per-operation vector wrapper allocation dominated stage 1 | stage 1 / vectors | landed; allocation exact, timing ratios directional |
 | [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md) | Vectorised lookup4 UTF-8 validation allocates ~1 kB of scratch per validated block (exact JVM accounting) | stage 1 / utf-8 | allocation measured live; all ratios retracted |
 | [0004](0004-flat-goto-stage2-walk-is-slower.md) | Replacing the recursive stage-2 walk with a flat state machine lost | stage 2 / walk | dead end |
-| [0005](0005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`, cloning the enum array per element | dom navigation | landed |
-| [0006](0006-zmij-digit-core-no-allocation-per-number.md) | Shortest-decimal rendering allocated per formatted number | numbers | landed, measured (-85% B/value; swap itself -54% ns/value) |
-| [0007](0007-eager-key-decoding-in-dom-iteration.md) | Iterating object values decoded every member name eagerly, so the lazy DOM allocated more than Jackson's eager tree build | dom navigation | landed |
+| [0005](0005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`; scan cost confirmed live, clone elided by escape analysis | dom navigation | landed; ~2x ratio directional, allocation live |
+| [0006](0006-zmij-digit-core-no-allocation-per-number.md) | Shortest-decimal rendering allocated per formatted number | numbers | landed, measured (-85% B/value exact; timing gains directional) |
+| [0007](0007-eager-key-decoding-in-dom-iteration.md) | Iterating object values decoded every member name eagerly, so the lazy DOM allocated more than Jackson's eager tree build | dom navigation | landed; ~75-90 B/member exact, ns/member directional |
 
 ## Conventions
 

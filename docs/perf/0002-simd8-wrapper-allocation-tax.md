@@ -40,19 +40,26 @@ The claim turned out to be checkable after all, in two independent ways. Method:
 shipped `AllocationDiagnostics` run identically in both, plus a whole-document `Stage1Benchmark`
 comparison under `-prof gc` with arm order alternated.
 
-Kernel level, the recorded figures reproduce closely:
+Kernel level, the recorded figures reproduce closely. Scope note before the table: the repetitions behind
+these numbers are round-to-round *within* a launch, not independent JVM launches, so the allocation
+columns (deterministic counters) carry the finding while the nanosecond columns and any ratio derived from
+them -- the 5.13x and the 0.84x below -- are directional. Comparable probes on this machine have shown
+microsecond timings varying more than twofold between launches; see
+[0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md), whose timing columns had to be published as ranges
+for exactly that reason.
 
 | lane | boxed `Simd8` | static / raw chain |
 |---|---|---|
 | classification kernel | **52.63 ns/block, 483 B/block** | **10.25 ns/block, 0 B/block** |
-| implied speedup | **5.13x** | (recorded claim: ~4.7x) |
+| implied speedup | **5.13x** (directional: one launch) | (recorded claim: ~4.7x) |
 | masks produced | bit-identical: 0 / 9,867 mismatches | same |
 
 Per-operation allocation, boxed side: `Simd8.or + anyBitSet` 32 B, `or + and + anyBitSet` 64 B,
 `prev + anyBitSet` 32 B, `lookup16 + anyBitSet` 32 B -- every one **0.0 B** on the static side, where
 raw `ByteVector` measures 0.0 B as well. On the shipped tree the helpers also cost nothing relative to
-hand-written raw code (helpers 10.02 ns/block vs raw 11.94 ns/block, i.e. ratio 0.84x -- the shim layer
-is now free, and marginally faster than the "raw" reference).
+hand-written raw code (helpers 10.02 ns/block vs raw 11.94 ns/block): the shim layer costs nothing in
+allocation and nothing measurable in time, and its apparent 0.84x edge over the "raw" reference sits inside
+single-launch timing noise, so it is not claimed. What *is* claimed is parity plus zero allocation.
 
 Whole-document stage 1 tells a narrower story than the kernel number suggests, and mixing the two scopes
 would overstate the result:
@@ -70,9 +77,11 @@ which found ~90% of surviving stage-1 bytes are `byte[]` materialized inside the
 templates. Quoting the kernel's 5.13x as a stage-1 speedup would confuse scope with magnitude: whole
 stage 1 gained roughly 1.2-1.3x, because the classification chain is a minority of its time.
 
-Limits: single host and JDK, one fork per arm, two alternating rounds per configuration (stage-1
-allocation spread ~19% on the static side versus near-deterministic 16.29 MB/op on the boxed side);
-absolute throughput does not transfer across lane widths or JIT versions. No source changed.
+Limits: single host and JDK, one fork per arm, two alternating rounds per configuration -- repetitions
+*within* a launch rather than independent JVM launches, which is why the allocation columns are quoted
+precisely (spread ~19% on the static side against near-deterministic 16.29 MB/op boxed) while every
+nanosecond ratio here is directional. Absolute throughput does not transfer across lane widths or JIT
+versions. No source changed.
 
 ## Lesson for next time
 

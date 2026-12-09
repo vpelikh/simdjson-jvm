@@ -54,22 +54,30 @@ Both open questions this file recorded are now answered:
    `COUNT` appends; the `random` corpus rises to ~47 B/value because its 17-significant-digit
    renderings overflow that capacity and force growth copies. Bytes belong to the output buffer, not to
    digit generation.
-2. **Was the digit-core swap itself worth anything?** Not neutral -- per value it is up to
-   **-53.6%** on worst-case 17-digit values and -32.7% on mixed, with the gain growing as the digits get
-   harder. In the full-serialization lanes the same change reads as only -8..-14%, because there parsing
-   and table layout dominate; that difference is dilution, not contradiction, and quoting one number
-   without its unit is how this gets misremembered.
+2. **Was the digit-core swap itself worth anything?** Directionally yes, and the *ordering* of the effect
+   is the robust part: the gain grows as the digits get harder (prices < mixed < random), which is what a
+   cheaper digit core predicts. The magnitudes -- up to **-53.6%** on 17-digit values, -32.7% on mixed,
+   -8..-14% in the whole-invocation lanes -- come from rounds within single launches (see Noise and
+   limits), so treat them as directional rather than as settled effect sizes, and note that reading a
+   per-value figure against a whole-invocation figure invents contradictions that are not there.
 
 ## Noise and limits
 
-The within-variant round-to-round spread (same build, different rounds) had a 0.9% median, so the byte/op
-ratios -- rock-stable -- are safe to quote to a percentage point. Timing was noisier in one cell:
-`builderAppendsDoubles/prices` showed a 12% own-build spread, so its -20.8% belongs read as "some tens of
-percent", not precisely. Single host (Apple M2 Pro), single JDK (25.0.4.1), fixed seeds per corpus, no
-multi-fork confidence modelling; nothing here generalises to other lane widths or JIT versions.
+Precision here is bounded by what was actually repeated, so it is worth naming exactly: every spread quoted
+below is *round-to-round within a launch*, and these arms were never relaunched as separate JVMs. That is a
+real limitation on the timing columns, because comparable probes on this machine have shown unchanged code
+varying more than twofold between launches at microsecond scale
+([0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md)). The allocation columns do not share that weakness
+-- they are counters, insensitive to compilation tier -- and carry the finding, while every percentage below
+that ends in "ns" or "us" should be read as directional and of the right order rather than as a settled
+effect size. Within the runs taken, byte ratios were rock-stable and timings less so:
+`builderAppendsDoubles/prices` alone showed a 12% own-build spread, which is why its -20.8% is quoted as
+"some tens of percent". Single host (Apple M2 Pro), single JDK (25.0.4.1), one fork, fixed seeds per corpus,
+no multi-fork or cross-launch modelling; nothing here transfers to other lane widths or JIT versions.
 
 Two frames, one result. The builder lane's -53.6% **latency** is +115.5% **throughput** (2.16x) on these
-same medians, so a "~2x digit core" note and this table's "-53.6%" describe the identical finding, while
+same medians -- both frames inheriting the single-launch caveat above -- so a "~2x digit core" note and this
+table's "-53.6%" describe the identical finding, while
 the table lanes' ~+8..17% throughput belongs to whole invocations dominated by parsing and layout.
 Reading a per-value figure against a whole-invocation figure, or latency against throughput, invents a
 discrepancy that does not exist: a review summary of this finding did exactly that, mistaking the builder

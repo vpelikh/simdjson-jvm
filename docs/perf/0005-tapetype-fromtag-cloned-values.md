@@ -56,6 +56,13 @@ from clone cost. Arms shared one process, order alternated each round, and warm-
 trailing median settled (<2%). Tags included out-of-range values so the miss/null path present in both
 implementations was exercised equally. Per-lookup: **shipped 2.00 ns, values()-scan 4.22 ns (2.11x)**.
 
+Those nanosecond figures are medians from a *single launch* of an isolated harness whose sources are no
+longer retained, so they establish the order of magnitude and the direction -- the table lookup is cheaper
+than scanning thirteen constants -- not an effect size. Comparable probes on this machine have shown
+microsecond timings varying more than twofold between launches of unchanged code
+([0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md) had to publish its timings as ranges for that
+reason), so the load-bearing observations below are the allocation counts, which are deterministic.
+
 The substantive finding is about the CLONE, not the scan: **both SIMD-scan arms allocated 0.00 B/op**,
 meaning escape analysis scalar-replaced the array `values()` returns -- it never materialized at all.
 The whole penalty attributed above goes to the linear search, which is the reverse of the emphasis in
@@ -77,10 +84,12 @@ It does not overturn the original result. Two reasons:
 - The historical figures predate this host/JDK pair, so they measure a different compilation regime.
   They are not "wrong"; they describe what was measured at the time.
 
-Conclusion: on this host the O(1) table lookup is confirmed worthwhile -- ~2x cheaper per call, driven
-by removing the scan rather than an allocation. Whether `values()` still allocates under real
-production inlining stays open until re-measured in-pipeline. Scratch harness lives under
-`build/tapetype-ab/` and is not committed.
+Conclusion: on this host the O(1) table lookup is the right shape, and where its advantage comes from is
+the durable part -- removing the linear scan, not avoiding an allocation. The "~2x cheaper per call"
+multiplier should be read as directional only: it comes from the single-launch medians above, and repeat
+launches were not captured because the harness was transient (`build/tapetype-ab/`, since removed; nothing
+is cited from it that is not a count or a direction). Whether `values()` still allocates under real
+production inlining stays open until re-measured in-pipeline.
 
 ## Lesson for next time
 

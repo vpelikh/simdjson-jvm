@@ -88,19 +88,27 @@ difference between arms therefore attributes to key materialization alone. Media
 an unconditional 400-pass warm-up (an early-exit stability test timed arms at different JIT tiers and
 produced impossible spreads on structurally similar walks):
 
-| corpus | object members | key decode ns/member | key Strings B/member | walk-time inflation |
+| corpus | object members | key decode ns/member (one launch) | key Strings B/member | walk-time inflation (do not quote) |
 |---|---|---|---|---|
 | twitter.json | 13,345 | +24.89 | +88.6 | +182% |
 | citm_catalog.json | 25,869 | +15.82 | +75.2 | +27% |
 | gsoc-2018.json | 18,960 | +36.74 | +77.3 | +378% |
 
-The mechanism holds up: eagerly materializing names costs roughly **75-90 bytes and 16-37 ns per
-member**, in exchange for nothing a values-only walk needs. Decode time scales with key length (gsoc's
-long keys triple citm's cheap ones), while the allocation cost is near-constant per name -- two
-identical objects (`String` plus its backing copy) regardless of content. The walk-time inflation column
-varies wildly (+27% to +378%) precisely because it divides by a baseline that differs per document:
-citm's walk is dominated by other work, so identical absolute per-member cost shows up diluted there and
-enormous on gsoc. Read the absolute per-member columns, not the percentage.
+The mechanism holds up: eagerly materializing names costs roughly **75-90 bytes per member** in exchange for
+nothing a values-only walk needs, and the allocation cost is near-constant per name -- two identical objects
+(`String` plus its backing copy) regardless of content. That byte figure is the load-bearing number here: it
+comes from exact JVM accounting, which does not care what compilation tier the code reached.
+
+The nanosecond column is weaker evidence and should be read as order-of-magnitude only. Those figures are
+medians from *single launches* of an isolated harness whose sources were transient (`build/keyab/` held only
+compiled classes afterwards), so repeat-launch variance was never captured -- and comparable probes on this
+machine have shown unchanged code varying more than twofold between launches at microsecond scale
+([0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md)). Directionally they behave as expected -- decode
+cost tracks key length, gsoc's long keys running well above citm's short ones -- but no ratio drawn from the
+column ("+16-37 ns", or anything built on it) should be quoted as an effect size. The derived walk-time
+inflation column (+27% to +378%) must not be quoted at all: it divides one quantity by a baseline that differs
+per document, so citm's walk being dominated by other work shrinks the same absolute cost there and inflates
+it enormously on gsoc. Read the absolute per-member byte column, and treat everything else as shape.
 
 This corroborates the direction of the historical result rather than reproducing its arithmetic: those
 figures were A/B across reconstructed pipeline states including wrapper-elimination effects, whereas
