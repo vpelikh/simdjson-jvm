@@ -62,10 +62,10 @@ cell was throwing `NoClassDefFoundError`. Guards reported clean.
 
 Per validated 64-byte block, Apple M2 Pro / JDK 25.0.4.1:
 
-| corpus | non-ASCII blocks | lookup4 B/block | scalar B/block | ratio | lookup4 ns/blk | scalar ns/blk |
+| corpus | non-ASCII blocks | lookup4 B/block | scalar B/block | ratio | lookup4 ns/blk (5 runs) | scalar ns/blk (5 runs) |
 |---|---|---|---|---|---|---|
-| twitter.json | 2,284 | **1,136.1** | 0.04 | ~4 orders | 254.8 | 67.3 |
-| citm_catalog.json | 87 | **1,906.4** | 0.92 | ~3 orders | 721.2 | 50.6 |
+| twitter.json | 2,284 | **1,136.1** | 0.04 | ~4 orders | 177-321 | 67-72 |
+| citm_catalog.json | 87 | **1,906.4** | 0.92 | ~3 orders | 568-1,304 | 47-65 |
 
 gsoc-2018.json and numbers.json contain no non-ASCII blocks, so neither kernel validates anything there --
 which is itself why this axis barely matters on integer-heavy input.
@@ -81,10 +81,16 @@ because so few blocks are non-ASCII (87 of 26,987).
 
 Two properties make this robust rather than marginal. First, the harness is **biased toward the kernel that
 loses**: `checkNextAscii(false, seg, off)` reads the source segment directly and never pays the 64-byte
-staging copy the shipped scalar route performs, yet it is still ~3.8x slower per block and orders of
-magnitude dirtier. Second, allocation totals are near-deterministic -- unlike timings they do not depend on
-which tier the code reached -- so the headline asymmetry survives even if the ns/block columns are read as
-host-specific hints.
+staging copy the shipped scalar route performs, yet it is still far slower per block and orders of magnitude
+dirtier. Second, the byte columns reproduce exactly: across five independent JVM launches `lookup4` reported
+1,136.1 and 1,906.4 B/block to the decimal, every single time, because allocation accounting does not care
+which compilation tier the code reached.
+
+The timing columns show why only ranges get published here. Point measurements were worthless at this scale:
+`lookup4` on citm_catalog swung between 568 and 1,304 ns/block across those same five launches (2.3x), while
+scalar moved 47-65. Any "Nx slower" figure assembled from single runs of this shape is noise dressed as a
+result -- which is precisely how the withdrawn plateau tables in this entry came to look convincing. Read the
+timing ranges as directional confirmation and the byte counts as the finding.
 
 Why the SIMD route costs this much is visible in its own comments: passing intermediate `ByteVector`s across
 method boundaries makes them materialise, and the vector helpers hand back fresh values per lane-wise
