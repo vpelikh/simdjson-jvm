@@ -131,9 +131,10 @@ than documentation.
 Stands: the allocation asymmetry, from exact JVM byte accounting on this host -- `Utf8Lookup4` materialises
 on the order of a kilobyte of scratch per validated block, the shipped scalar route effectively none.
 
-Does not stand: every slowdown *ratio* this entry has carried at any point, including the folklore "~35%
-faster", the withdrawn plateau tables, and the ~3.8x ns/block column above. Micro-second timings are host-
-and tier-dependent, so treat them as directional only. Species width moves the balance in particular:
+Does not stand: every slowdown *ratio* this entry has carried at any point -- the folklore "~35% faster",
+the withdrawn plateau tables, and any multiplier a reader might derive from the timing ranges above.
+Micro-second timings here proved launch-dependent as well as host- and tier-dependent (2.3x spread on a
+single corpus), so they are directional at best. Species width moves the balance in particular:
 AVX-512 amortises the same materialising operations across 64-byte chunks, so a historical "2x tax" could
 easily have been real there. Anyone tempted to generalize must re-run against their own `SPECIES_PREFERRED`.
 
