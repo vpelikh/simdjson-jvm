@@ -157,6 +157,10 @@ java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
      -p impl=jackson_tree -p file=twitter.json -wi 3 -i 5 -f 1
 ```
 
+Findings measured through these suites are recorded in
+[`docs/perf/`](../../docs/perf/) — one file per finding, negative results included. This
+file documents only how to run and interpret the benchmarks.
+
 ## Performance regression detection (perfdiff / checkperf)
 
 Port of `c++/benchmark/dom/perfdiff.cpp` + `checkperf.cmake`. Compares two JMH result files and
@@ -182,8 +186,9 @@ directly from the benchmark jar.
 
 ## Allocation diagnostics
 
-The suite ships a reproducible diagnostic for the largest finding: stage 1 allocates ~20-28x the
-input size because the `Simd8` Vector API wrapper constructs one object per operation.
+Reproducible diagnostic behind [docs/perf/0002](../../docs/perf/0002-simd8-wrapper-allocation-tax.md):
+a per-operation `Simd8` vector wrapper allocated one object per SIMD operation, so stage 1
+allocated ~20-28x the input size.
 
 ```bash
 java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
@@ -191,10 +196,9 @@ java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
      org.simdjson.benchmark.diagnostic.AllocationDiagnostics twitter.json 1000
 ```
 
-It prints allocation per operation (raw `ByteVector` = 0 B/op, `Simd8` wrapper = 32 B/op) and
-compares a stage-1 classification chain: the wrapper costs ~49 ns/block and ~486 B/block, while a
-de-allocated raw-`ByteVector` version of the same kernel is ~10.6 ns/block (4.7x) at 0 B/block and
-produces bit-identical masks. The full de-allocation is a separate ~1000-LOC refactor.
+It prints allocation per operation (raw `ByteVector` = 0 B/op) and compares a stage-1
+classification chain wrapper-free against wrapped. The measured figures, their provenance and
+the outcome of the de-allocation are in the finding file rather than here.
 
 ## Comparing against the C++ baseline
 
