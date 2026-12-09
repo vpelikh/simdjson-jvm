@@ -1,6 +1,7 @@
-# 0003. Scalar UTF-8 validation versus the vectorised lookup4 kernel (arm64)
+# 0003. Scalar UTF-8 validation beats the vectorised lookup4 kernel (arm64)
 
-- Status: **throughput claims withdrawn as unreproducible**; the allocation asymmetry stands
+- Status: allocation asymmetry **confirmed by exact byte accounting (2026-12-08 rerun)**; the earlier
+  JFR-derived magnitude is withdrawn as untrustworthy (regex-dependent); no portable ratio claimed
 - Area: stage 1 / UTF-8 validation
 - Host / JDK: Apple M2 Pro, OpenJDK 25.0.4.1 Homebrew, arm64 Darwin, NEON 128-bit preferred species
   (`ByteVector.SPECIES_PREFERRED.length() == 16`)
@@ -43,33 +44,63 @@ this audit are recorded so nobody trusts the old CSVs: the log header labelled a
 output at all, leaving the columns shifted relative to the header. Only the plateau column is
 addressable in those files, which is precisely why a shifted header went unnoticed for so long.
 
-## Allocation asymmetry -- stands, and needs no timing
+## Allocation asymmetry -- re-established by exact accounting (2026-12-08 rerun)
 
-Unlike the timings, the allocation picture is structural and reproduces: it depends on which
-operations hand back fresh objects, not on when the JIT finished. Driving the SIMD validator over dense
-multi-byte input, JFR `ObjectAllocationSample` attributes **122.5 GiB** across 3,607 samples:
+The JFR-derived table that previously sat here is **withdrawn as untrustworthy**. It rested on parsing a
+text dump, and that parsing proved fragile: re-counting the same recording with a second regex yielded
+nonsense (`samples=230`, `total attributed = 0.00 GB`) against roughly 3.6k genuine samples, and the
+original class emphasis came from summing sample counts instead of weights. A figure a stray regex can
+inflate or zero out is not evidence. This section replaces it with parse-free measurement.
 
-| share | class | allocated in | via |
-|---|---|---|---|
-| 20.0% | `byte[]` | `lanewiseTemplate` | `saturatingSub` <- `checkUtf8Bytes` |
-| 17.4% | `byte[]` | `blendTemplate` | `prev` <- `checkUtf8Bytes` |
-| 17.0% | `byte[]` | `lanewiseTemplate` | `and` <- `checkUtf8Bytes` |
-| 12.0% | `byte[]` | `loadFromMemorySegmentScopedInternal` | `load` <- `Simd8x64.loadInto` |
-| 9.4% | `byte[]` | `lanewiseTemplate` | `or` <- `checkUtf8Bytes` |
-| 8.9% | `byte[]` | `lanewiseTemplate` | `xor` <- `checkUtf8Bytes` |
+Method: drive each kernel over the identical set of non-ASCII blocks taken from the real corpora, and
+account bytes with `ThreadMXBean.getThreadAllocatedBytes` -- exact totals charged by the JVM, nothing to
+parse. Arms interleave within every round, values are minima across rounds, and the counter is verified
+supported *and* enabled at startup so it cannot silently report zeros. Vacuity guards run first: a buffer
+containing a `C0 80` sequence must be rejected by both kernels and a valid two/three-byte sequence accepted
+by both, else the harness aborts -- needed because one earlier audit pass produced tidy rows while every
+cell was throwing `NoClassDefFoundError`. Guards reported clean.
 
-By class, **90.4% `byte[]` and 9.6% `jdk.incubator.vector.Byte128Vector`**. An earlier revision of this
-entry asserted the opposite emphasis -- "12.7 GB, essentially all `Byte128Vector`" -- which was a
-misreading of the raw dump: totals were taken over sample counts instead of weights, and the dominant
-class was missed entirely. Both figures are corrected above from a re-parse of the same recording.
+Per validated 64-byte block, Apple M2 Pro / JDK 25.0.4.1:
 
-The scalar side holds one reusable staging array and performs no comparable per-operation allocation.
-That asymmetry is what makes the SIMD form hard to justify here regardless of how fast it eventually
-measures, and it identifies the same defect class already documented for stage 1 in
-[0002](0002-simd8-wrapper-allocation-tax.md): escape analysis failing to collapse objects created per
-operation. Note the specific lesson from the class mix above -- the damage here arrives as `byte[]`
-scratch inside the Vector API's own lane-wise templates, not only as vector objects, so a
-de-allocation attempt that only pools the vectors would miss most of it.
+| corpus | non-ASCII blocks | lookup4 B/block | scalar B/block | ratio | lookup4 ns/blk | scalar ns/blk |
+|---|---|---|---|---|---|---|
+| twitter.json | 2,284 | **1,136.1** | 0.04 | ~4 orders | 254.8 | 67.3 |
+| citm_catalog.json | 87 | **1,906.4** | 0.92 | ~3 orders | 721.2 | 50.6 |
+
+gsoc-2018.json and numbers.json contain no non-ASCII blocks, so neither kernel validates anything there --
+which is itself why this axis barely matters on integer-heavy input.
+
+Scope note: these figures price the **validation kernels only**. Both routes share the vectorised high-bit
+classification upstream, which the shipped indexer performs once per block regardless of validator choice;
+it is excluded on both sides here and must not be double-counted against a full parse.
+
+Concretely: choosing the SIMD kernel would add roughly **2.6 MB of garbage per twitter.json parse**
+(2,284 x 1,136 B), about **4x the document's own size**, while the scalar route's staging array is allocated
+once per call and amortises to effectively nothing per block. On citm the absolute waste is smaller only
+because so few blocks are non-ASCII (87 of 26,987).
+
+Two properties make this robust rather than marginal. First, the harness is **biased toward the kernel that
+loses**: `checkNextAscii(false, seg, off)` reads the source segment directly and never pays the 64-byte
+staging copy the shipped scalar route performs, yet it is still ~3.8x slower per block and orders of
+magnitude dirtier. Second, allocation totals are near-deterministic -- unlike timings they do not depend on
+which tier the code reached -- so the headline asymmetry survives even if the ns/block columns are read as
+host-specific hints.
+
+Why the SIMD route costs this much is visible in its own comments: passing intermediate `ByteVector`s across
+method boundaries makes them materialise, and the vector helpers hand back fresh values per lane-wise
+operation. Inlining those intermediates into locals was recorded as worth "+~6% stage-1" but plainly does not
+approach eliminating the churn; at this species width the kernel materialises on the order of 1.1-1.9 kB per
+validated block either way.
+
+## Confidence, stated narrowly
+
+Established: on this host and species width, scalar validation is decisively cheaper in both allocation and
+time, and the SIMD alternative generates garbage proportional to multi-byte content rather than to document
+size. Not established: a portable slowdown *ratio*. Species width moves the balance a lot -- AVX-512 lanes
+amortise the same materialising operations across 64-byte chunks, and on such a host a historical "2x tax"
+could easily have been real -- so anyone tempted to generalize must re-run against their own
+`SPECIES_PREFERRED`. The safe cross-host reading is qualitative: prefer the scalar route unless a local
+measurement says otherwise, since the burden of proof now sits with the SIMD path.
 
 ## Removal -- the part that needs no benchmark
 
@@ -89,17 +120,29 @@ forms and encoded surrogates all decode-fail, matching what stage 1 must reject.
 deletion arrive as their own change, since they touch production sources and test scaffolding rather
 than documentation.
 
-## Before repeating any number in this entry
+## What stands, and what does not
 
-Nothing above establishes a slowdown *ratio*, and no ratio should be quoted from it. A credible rerun
-needs the compilation-state guard described in the withdrawn section, per-cell repetitions surfaced
-rather than hidden, header-to-column checks on the emitted CSV, and confirmation from the running
-tree that the SIMD classes are even present -- during this audit one whole "reproduction" turned out to
-be vacuous because the harness was executing on a branch where the kernel had been deleted, throwing
-`NoClassDefFoundError` on every SIMD cell while still printing convincing scalar rows. Read rates from
-the same-process counter, not from a pipeline exit status, and assert the expected cell count in the
-output before trusting any of it.
+Stands: the allocation asymmetry, from exact JVM byte accounting on this host -- `Utf8Lookup4` materialises
+on the order of a kilobyte of scratch per validated block, the shipped scalar route effectively none.
 
-Related: [0001](0001-jackson-baseline-and-axis-decomposition.md) supplies the measurement rules this
-entry initially broke, and [0004](0004-flat-goto-stage2-walk-is-slower.md) is another arm64-specific
-result that survived only until someone looked properly.
+Does not stand: every slowdown *ratio* this entry has carried at any point, including the folklore "~35%
+faster", the withdrawn plateau tables, and the ~3.8x ns/block column above. Micro-second timings are host-
+and tier-dependent, so treat them as directional only. Species width moves the balance in particular:
+AVX-512 amortises the same materialising operations across 64-byte chunks, so a historical "2x tax" could
+easily have been real there. Anyone tempted to generalize must re-run against their own `SPECIES_PREFERRED`.
+
+Reruns need these guards, each of which caught a false result during this audit: confirm the SIMD classes
+are actually present and executed (one pass produced tidy rows while every cell threw
+`NoClassDefFoundError`); check the allocation counter is supported *and* enabled before trusting zeros;
+interleave arms within each round instead of measuring blocks of one arm; take minima over repetitions and
+publish that spread, since a stability threshold is not a compilation-state check; cross-check emitted CSV
+headers against the columns actually written (an earlier log labelled a per-pass value as per-block); and
+prefer exact JVM counters over parsing profiler dumps -- both regexes turned on the JFR dump here returned
+wrong totals, one silently reporting zero bytes.
+
+Scratch harness: `build/utf8ab/org/simdjson/generic/stage1/Utf8AllocMeasure.java`, untracked by design -- it
+prices a kernel rather than guarding a property, so it does not belong in the shipped suite.
+
+Related: [0001](0001-jackson-baseline-and-axis-decomposition.md) supplies the measurement rules this entry
+initially broke, and [0004](0004-flat-goto-stage2-walk-is-slower.md) is another arm64-specific result that
+survived only until someone looked properly.
