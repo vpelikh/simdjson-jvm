@@ -57,9 +57,17 @@ for exactly that reason.
 Per-operation allocation, boxed side: `Simd8.or + anyBitSet` 32 B, `or + and + anyBitSet` 64 B,
 `prev + anyBitSet` 32 B, `lookup16 + anyBitSet` 32 B -- every one **0.0 B** on the static side, where
 raw `ByteVector` measures 0.0 B as well. On the shipped tree the helpers also cost nothing relative to
-hand-written raw code (helpers 10.02 ns/block vs raw 11.94 ns/block): the shim layer costs nothing in
-allocation and nothing measurable in time, and its apparent 0.84x edge over the "raw" reference sits inside
-single-launch timing noise, so it is not claimed. What *is* claimed is parity plus zero allocation.
+hand-written raw code, now measured across five independent JVM launches of the shipped
+`AllocationDiagnostics`: raw median 10.62 ns/block against
+helpers 10.06, ratio 0.94x, masks bit-identical in every one of the five runs. That supersedes the single
+earlier pair (10.02 against 11.94, i.e. 0.84x) whose margin did not survive relaunching. Helpers are never
+slower than raw, but the apparent edge sits inside launch-to-launch noise, so what is claimed here is
+parity plus zero allocation -- not a speedup.
+
+What those five launches do **not** touch: the shipped binary contains two *static* arms and no boxed
+wrapper, so relaunching it says nothing about the boxed column above. The 52.63 ns and 483 B per block, and
+the 5.13x built from them, remain attested exactly once, from the pre-`30eb622` shape where boxing was live.
+They are not corroborated by relaunching, and are reported here as attested-once rather than verified.
 
 Whole-document stage 1 tells a narrower story than the kernel number suggests, and mixing the two scopes
 would overstate the result:

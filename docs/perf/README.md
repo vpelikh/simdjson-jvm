@@ -13,7 +13,7 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 | # | Finding | Area | Status |
 |---|---|---|---|
 | [0001](0001-jackson-baseline-and-axis-decomposition.md) | Library gaps conflate parse pipeline with traversal representation | benchmarking | methodology |
-| [0002](0002-simd8-wrapper-allocation-tax.md) | Per-operation vector wrapper allocation dominated stage 1 | stage 1 / vectors | landed; allocation exact, timing ratios directional |
+| [0002](0002-simd8-wrapper-allocation-tax.md) | Per-operation vector wrapper allocation dominated stage 1 | stage 1 / vectors | landed; helper-vs-raw parity verified across launches, boxed wrapper tax attested once |
 | [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md) | Vectorised lookup4 UTF-8 validation allocates ~1 kB of scratch per validated block (exact JVM accounting) | stage 1 / utf-8 | allocation measured live; all ratios retracted |
 | [0004](0004-flat-goto-stage2-walk-is-slower.md) | Replacing the recursive stage-2 walk with a flat state machine lost where detectable (-6.5 to -10.6% pipeline; undetectable on 2 of 4) | stage 2 / walk | dead end on NEON; wide-ISA data unchecked |
 | [0005](0005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`; scan cost confirmed live, clone elided by escape analysis | dom navigation | landed; ~2x ratio directional, allocation live |
