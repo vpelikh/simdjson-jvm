@@ -40,19 +40,25 @@ The claim turned out to be checkable after all, in two independent ways. Method:
 shipped `AllocationDiagnostics` run identically in both, plus a whole-document `Stage1Benchmark`
 comparison under `-prof gc` with arm order alternated.
 
-Kernel level, the recorded figures reproduce closely. Scope note before the table: the repetitions behind
-these numbers are round-to-round *within* a launch, not independent JVM launches, so the allocation
-columns (deterministic counters) carry the finding while the nanosecond columns and any ratio derived from
-them -- the 5.13x and the 0.84x below -- are directional. Comparable probes on this machine have shown
-microsecond timings varying more than twofold between launches; see
-[0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md), whose timing columns had to be published as ranges
-for exactly that reason.
+Kernel level, the historical claim **reproduces** -- and this time across independent processes rather
+than rounds. The boxed era left a usable instrument behind: the revision at `30eb622^` ships a diagnostic
+holding **both arms in one binary**, `Simd8 wrapper` alongside `de-allocated`, so the comparison is immune
+to cross-build drift. Five separate JVM launches, `twitter.json`, 2,000 passes each:
 
-| lane | boxed `Simd8` | static / raw chain |
-|---|---|---|
-| classification kernel | **52.63 ns/block, 483 B/block** | **10.25 ns/block, 0 B/block** |
-| implied speedup | **5.13x** (directional: one launch) | (recorded claim: ~4.7x) |
-| masks produced | bit-identical: 0 / 9,867 mismatches | same |
+| arm | median ns/block | launch range | spread | bytes/block |
+|---|---|---|---|---|
+| `Simd8` wrapper (boxed) | **49.67** | 48.22-53.71 | 11% | **483.0** every launch |
+| de-allocated (static chain) | **10.38** | 10.20-11.67 | 14% | **0.0** every launch |
+
+Ratio of medians **4.79x**; per-launch ratios 4.26 / 4.27 / 4.73 / 4.81 / 5.20, median **4.73x**. Masks were
+bit-identical (`0 / 9,867`) in all five runs, so the difference remains pure representational overhead.
+
+That confirms the original source-comment claim almost exactly -- it said "~49 ns, ~486 B, 4.7x"; measured
+medians are 49.67 ns, 483.0 B and 4.73x. It also **corrects the number this entry carried until today**:
+an earlier revision of this section reported 52.63 against 10.25, i.e. **5.13x**, taken from a single launch
+that happened to sit at the top of the distribution now visible (the fastest observed wrapper reading was
+53.71 ns and the slowest de-allocated 11.67 ns). The instruction this lesson teaches cuts both ways, and it
+took measuring my own figure to prove it: never promote one launch's arithmetic into a headline ratio.
 
 Per-operation allocation, boxed side: `Simd8.or + anyBitSet` 32 B, `or + and + anyBitSet` 64 B,
 `prev + anyBitSet` 32 B, `lookup16 + anyBitSet` 32 B -- every one **0.0 B** on the static side, where
@@ -64,10 +70,13 @@ earlier pair (10.02 against 11.94, i.e. 0.84x) whose margin did not survive rela
 slower than raw, but the apparent edge sits inside launch-to-launch noise, so what is claimed here is
 parity plus zero allocation -- not a speedup.
 
-What those five launches do **not** touch: the shipped binary contains two *static* arms and no boxed
-wrapper, so relaunching it says nothing about the boxed column above. The 52.63 ns and 483 B per block, and
-the 5.13x built from them, remain attested exactly once, from the pre-`30eb622` shape where boxing was live.
-They are not corroborated by relaunching, and are reported here as attested-once rather than verified.
+A correction to how this section described itself earlier today. It claimed the shipped binary held only
+static arms and therefore "relaunching cannot corroborate the boxed column -- attested once". That was
+wrong in the convenient direction: the boxed arm needs no reconstruction, because `30eb622^` is one commit
+back and *its* diagnostic already holds both arms. Reaching for "unverifiable" spared the effort of checking
+whether the instrument survived, which is precisely the failure this directory exists to prevent. What was
+true in that passage -- that the helper-vs-raw comparison on the current tree says nothing about boxing --
+is now stated where it belongs, above, alongside data that does test it.
 
 Whole-document stage 1 tells a narrower story than the kernel number suggests, and mixing the two scopes
 would overstate the result:
@@ -82,7 +91,7 @@ exactly, and the refactor removed about half of whole-stage-1 allocation while t
 to zero. It did not make stage 1 allocation-free: what remains is Vector API mask and shuffle scratch
 that has nothing to do with wrapper objects -- see [0003](0003-stage1-scalar-utf8-beats-vector-lookup4.md),
 which found ~90% of surviving stage-1 bytes are `byte[]` materialized inside the Vector API's own
-templates. Quoting the kernel's 5.13x as a stage-1 speedup would confuse scope with magnitude: whole
+templates. Quoting the kernel's ~4.7x as a stage-1 speedup would confuse scope with magnitude: whole
 stage 1 gained roughly 1.2-1.3x, because the classification chain is a minority of its time.
 
 Limits: single host and JDK, one fork per arm, two alternating rounds per configuration -- repetitions
