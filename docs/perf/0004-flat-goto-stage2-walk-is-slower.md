@@ -68,12 +68,65 @@ Two limits should travel with this finding:
   differences rather than by the walk, so it was discarded rather than dressed up as a decomposition.
   The per-walk cost could therefore be larger than 6-11% of pipeline time without contradicting anything
   above; nothing here bounds it.
-- **`wide-benchmark.yml` exists and was never consulted.** The `be1974c` commit shipped a workflow named
-  for exactly the question that matters here -- whether the result flips on a wider ISA. If those
-  recorded results exist anywhere, they speak to AVX-512 hosts, and NEON findings genuinely do not
-  transfer: wider lanes amortise the same per-token dispatch over more structural indexes, so the
-  state machine may look better there. That remains unconfirmed either way -- worth checking that
-  workflow before treating any of this as ISA-general.
+- **The CI history covers AVX2 and NEON, not AVX-512** -- see the section below. It corroborates the
+  direction on two ISA families but cannot answer the wider-lane question, because the runners do not
+  provide wider lanes. See "Independent CI evidence" below.
+
+## Independent CI evidence (two ISAs, recovered from the Actions history)
+
+The A/B was already wired into continuous integration: `wide-benchmark.yml` loops
+`-Pstage2.walk={recursive,flat}` over four corpora at `-f 2 -i 5`, giving `Cnt 10` per cell with 95%
+confidence intervals, on an x86-64 job and an arm64 job, for every push touching `src/main/java/org/simdjson/**`.
+Recovered from the latest successful run (`48085157372`, pushed revision `5724558`). Delta is flat minus
+recursive, in throughput; `|z| > 2` marks a difference outside the paired intervals:
+
+| corpus | benchmark | x86-64 (AVX2) | arm64 (NEON) |
+|---|---|---|---|
+| citm_catalog | full parse | **-12.5%** (z=-7.2) | **-10.3%** (z=-4.0) |
+| citm_catalog | stage1And2 | **-12.5%** (z=-5.6) | **-10.2%** (z=-3.8) |
+| numbers.json | full parse | -1.3% (z=-0.8, ns) | **-7.6%** (z=-11.3) |
+| numbers.json | stage1And2 | **-4.7%** (z=-2.1) | **-7.3%** (z=-16.5) |
+| twitter.json | full parse | -3.7% (z=-1.7, ns) | **-5.1%** (z=-2.6) |
+| twitter.json | stage1And2 | **-6.6%** (z=-6.2) | -6.4% (z=-1.5, ns) |
+| gsoc-2018 | full parse | +2.9% (z=+1.1, ns) | **+4.0%** (z=+2.8) -- *flat faster* |
+| gsoc-2018 | stage1And2 | +4.7% (z=+1.0, ns) | -0.4% (z=-0.4, ns) |
+
+Two independent confirmations and one correction:
+
+1. **Corpus-dependence reproduces on hardware I did not use.** `citm_catalog` carries a ~10-12.5% penalty on
+   both ISAs, far outside the intervals; several other cells are statistically indistinguishable from zero;
+   and on x86 nothing about `twitter.json` full parse clears significance (-3.7%, z=-1.7). This is the same
+   structure tonight's local medians showed, from a different machine family, JDK build and runner class.
+2. **"Consistently slower" is wrong even including the favourable case.** On arm64 full parse, `gsoc-2018` is
+   significantly *negative* (+4.0% throughput for flat, z=+2.8): under one configuration the flat walk
+   genuinely wins. The old prose labelled such cases "(parity)", which hid the sign.
+3. Both sides agree the recursive default stays. What changed is the stated reason: not uniform superiority,
+   but winning on the documents where dispatch density actually bites.
+
+Caveats that travel with this table. These are again **whole-parse** figures, so the stage-2 dilution limit
+above applies unchanged -- the CI numbers bound nothing about per-walk cost either. The run reflects the
+`5724558` revision, not this branch. And the shared-runner noise visible in the wide confidence intervals
+(`numbers.json` stage1And2 ±45.2 ops/s on x86 against ±29.0 recursive) is why single-point reads of this
+table would be over-reading it; only the significant cells say anything.
+
+**What CI cannot tell us, and why the job label misleads.** `wide-benchmark.yml` names its x86 matrix entry
+"x86-64 (AVX2/AVX-512)", but the runner self-reports only `avx avx2` (checked on this run and an older one;
+arm64 reports `asimd`). So across nine green runs, **no AVX-512 host has ever been measured**, and the
+wider-lane hypothesis behind `be1974c` -- that 512-bit dispatch might flip the verdict -- remains exactly as
+untested as when this file first flagged it. Recovering these tables:
+
+```bash
+RUN=$(gh run list --workflow "Wide-host benchmark" --branch main --status success --limit 1 \
+      --json databaseId -q '.[0].databaseId')
+JOB=$(gh run view "$RUN" --json jobs -q '.jobs[] | select(.name|test("x86")) | .databaseId')
+gh run view --log --job "$JOB"     # read the "===== stage2.walk=..." sections
+```
+
+A trap for whoever reruns that: bounding the extract by "everything after `walk=flat`" silently mixes in the
+*next* step, which reruns `ParseBenchmark` on the default arm right after the loop -- it showed up as an
+impossible `citm` pair where flat equalled recursive (-1.3% vs the true -12.5%). Each arm must be bounded to
+its own eight result rows.
+
 
 Reproduce:
 
