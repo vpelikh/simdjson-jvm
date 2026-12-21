@@ -1,6 +1,6 @@
 # 0008. One stop-character test per chunk in the string scanner
 
-- Status: landed (`perf(stage2)` on this branch)
+- Status: landed (#9), re-measured against merged `main` in the replication table below
 - Area: stage 2 / string unescaping (`BackslashAndQuote.scan`, `StringParsing.parseString`)
 - Host: Apple M2 Pro (12 cores, NEON 128-bit species), JDK 25.0.4.1, aarch64
 - Suite / invocation: `JacksonMaterializeBenchmark -p impl=simdjson_dom` — pipeline-only arm, so no
@@ -108,7 +108,9 @@ widening the vectors would have — and unlike [0009](0009-removing-checks-not-t
 the saving was real memory traffic (fewer stores into the tape buffer, fewer speculative loads past the
 string end), which is what makes a difference in this pipeline.
 
-Remaining lever, explicitly not taken here: stage 1 already derives the quote/backslash positions that
-stage 2 rediscovers per string. Caching them would remove the second pass outright — bigger change,
-touching the escape and unicode error paths, so gate it on measurements like these rather than on the
-kernel looking redundant.
+Earlier versions of this entry pointed at a "larger remaining lever": caching stage 1's quote and
+backslash positions so stage 2 stops rediscovering them. That lever was evaluated and rejected on
+2026-12-21 -- see [0010](0010-cached-quote-positions-from-stage-one.md): median string length in
+these corpora (8-11 B) fits inside one vector width, and 67.6% of the bytes in the one long-string
+corpus lie inside escaped strings that must be walked anyway, while the side buffer would add ~0.5
+B of traffic per input byte.
