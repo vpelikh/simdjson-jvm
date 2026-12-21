@@ -19,6 +19,9 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 | [0005](0005-tapetype-fromtag-cloned-values.md) | `TapeType.fromTag` scanned `values()`; scan cost confirmed live, clone elided by escape analysis | dom navigation | landed; ~2x ratio directional, allocation live |
 | [0006](0006-zmij-digit-core-no-allocation-per-number.md) | Shortest-decimal rendering allocated per formatted number | numbers | landed, measured (-85% B/value exact; timing gains directional) |
 | [0007](0007-eager-key-decoding-in-dom-iteration.md) | Iterating object values decoded every member name eagerly, so the lazy DOM allocated more than Jackson's eager tree build | dom navigation | landed; ~75-90 B/member exact, ns/member directional |
+| [0008](0008-string-scanner-stop-character-test.md) | Fusing the quote and backslash stop tests into one mask extraction won where strings are long; small-positive and noise-bound elsewhere | stage 2 / string unescaping | landed (#9), replicated vs `main` |
+| [0009](0009-removing-checks-not-touches-does-not-pay.md) | Removing bounds checks and instructions the scanner never touches bought nothing measurable | stage 1 / structural-index writes | dead end (negative result, not merged) |
+| [0010](0010-cached-quote-positions-from-stage-one.md) | Caching stage 1's quote/escape masks for stage 2 costs more traffic than the stop test it skips (median string fits one vector width) | stage 1 → 2 interface | not built (ceiling analysis) |
 
 ## Conventions
 
@@ -36,14 +39,10 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
     into a second entry only gives baseless prose a permanence it never earned, leaves the wrong
     figure as the headline sentence people skim and quote, and costs a file per correction.
 - Prose uses an em dash (—); earlier files also contain bare `--`, which GitHub renders literally. Convert opportunistically when editing a file, without sweeping unrelated ones.
+- Index cells **name** the finding; measured magnitudes live in the entry. A figure repeated in two places drifts apart, and an index gets quoted without the caveats printed next to its source.
 - Every file states **provenance**: figures copied from a commit body, output of the repro command
   in the file itself, or an in-code claim that predates this directory (marked as needing
   re-measurement). Do not let an estimate silently become a measurement.
 - Numbers need host, JDK and the JMH invocation, so a later run can tell "different machine" from
   "different code".
 - Negative results belong here too, ideally before someone spends a week reproducing them.
-| [0008-string-scanner-stop-character-test](0008-string-scanner-stop-character-test.md) | Replacing the string scanner's three stop-char tests with one `testMasterMask` wins | stage 2 / string scanning | landed on this branch; measured claim pending re-run against merged main |
-| [0009-removing-checks-not-touches-does-not-pay](0009-removing-checks-not-touches-does-not-pay.md) | Removing validator checks the scanner never touches buys nothing measurable | stage 2 / validator | dead end; directional |
-| [0008](0008-string-scanner-stop-character-test.md) | Fusing the quote and backslash stop tests into one mask extraction won (gsoc +8.3%, twitter +4.2%, citm +2.4%; scalar control flat) | stage 2 / string unescaping | landed (#9), replicated vs `main` |
-| [0009](0009-removing-checks-not-touches-does-not-pay.md) | Removing bounds checks and instructions the scanner never touches bought nothing measurable | stage 1 / structural-index writes | dead end (negative result, not merged) |
-| [0010](0010-cached-quote-positions-from-stage-one.md) | Caching stage 1's quote/escape masks for stage 2 costs more traffic than the stop test it skips (median string fits one vector width) | stage 1 → 2 interface | not built (ceiling analysis) |

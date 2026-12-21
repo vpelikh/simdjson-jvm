@@ -81,7 +81,7 @@ signal that its effect sits at the noise floor. Do not quote either without the 
 What survives replication: **the direction and the concentration**. Every launch on every corpus is positive,
 string-heavy `gsoc-2018` leads by several points, and the scalar `numbers.json` control stays flat -- which is
 what rules out general timing drift. What does not survive: any precise percentage on the key-dominated
-corpora. Their launch spreads (2.0–2.0pp) are the same order as their effects (+4.2%, +2.4%),
+corpora. Their launch spreads (2.0pp and 0.9pp) are the same order as their effects (+4.2%, +2.4%),
 and the box was **not idle** during these runs (load average 2.9–3.3 on 12 cores; paired arithmetic cancels
 level shifts between arms but cannot remove contention). Honest reading: gsoc is solidly real, twitter/citm
 are small-positive at roughly the noise floor, and `+4.2%` or `+2.4%` are point estimates carrying about
@@ -90,6 +90,7 @@ are small-positive at roughly the noise floor, and `+4.2%` or `+2.4%` are point 
 Recorded plainly because a single launch per arm would have been enough to flip citm's sign in the unlucky
 direction: three paired launches with alternating order is the minimum that makes even these small deltas
 reportable, and it is why the table lists every launch instead of only a mean.
+
 ## Correctness pin
 
 - New boundary sweep in `StringParsingTest`: terminator, simple escape, escaped backslash, BMP escape and
