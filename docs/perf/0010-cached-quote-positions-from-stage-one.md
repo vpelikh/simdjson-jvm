@@ -32,18 +32,18 @@ What it saves is only the stop test, since the load/store work stays either way:
 
 | string length | fused copy+test (ns/B) | copy only | bulk memcpy | stop-test share | memcpy gain |
 |---|---|---|---|---|---|
-| 8 | 0.080 | 0.078 | 0.184 | floor¹ | −132% |
-| 11 | 0.057 | 0.056 | 0.294 | floor¹ | −420% |
-| 16 | 0.166 | 0.147 | 0.211 | 11.2% | −27.4% |
-| 24 | 0.120 | 0.107 | 0.148 | 11.3% | −22.5% |
-| 59 | 0.080 | 0.066 | 0.093 | 16.7% | −16.0% |
+| 8 | 0.080 | 0.078 | 0.184 | n/a | -132% |
+| 11 | 0.057 | 0.056 | 0.294 | n/a | -420% |
+| 16 | 0.166 | 0.147 | 0.211 | 11.2% | -27.4% |
+| 24 | 0.120 | 0.107 | 0.148 | 11.3% | -22.5% |
+| 59 | 0.080 | 0.066 | 0.093 | 16.7% | -16.0% |
 | 128 | 0.072 | 0.054 | 0.048 | 25.2% | **+32.5%** |
 | 505 | 0.062 | 0.054 | 0.033 | 13.3% | **+47.2%** |
 | 2048 | 0.063 | 0.063 | 0.026 | 0.7% | **+59.6%** |
 
-(ns per byte, minimum of seven trials, NEON 16-byte species. Rows 8/11 are measurement floor: a string
-shorter than the species width never enters the chunk loop in either variant, so their small gaps are noise,
-not savings.)
+(ns per byte, minimum of seven trials, NEON 16-byte species. `n/a` marks the 8 B and 11 B rows: a string
+shorter than one vector never enters the chunk loop in any variant, so there is no repeated test to save --
+their residual gaps are measurement noise, not savings.)
 
 So even granting a *free* position lookup, the entire removable cost is the comparison, movemask and branch
 -- 11–25% of the copy loop, for strings long enough to loop more than once. Bulk memcpy only beats the
