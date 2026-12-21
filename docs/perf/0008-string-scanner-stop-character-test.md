@@ -59,29 +59,34 @@ a couple of points as the total work shrank; only the string-path share should b
 ## Replication against merged main (2026-12-21)
 
 Re-run after PR #8 landed, so the baseline is current `main` rather than the pre-key-decode tree the table
-above used. Two jars built from the same checkout state (`abe664a` baseline vs this branch), three
-independent launches per arm with arm order alternated, `-p impl=simdjson_dom`, whole-parse throughput
-(opss/s, median of the three):
+above used. Two jars built from the same toolchain state (`abe664a` baseline vs this branch), **three
+independent JVM launches per arm** with arm order alternated between rounds, `-p impl=simdjson_dom`,
+whole-parse throughput (ops/s; medians, per-launch values in parentheses):
 
-| corpus | baseline med | patched med | Δ median | per-launch Δs | launch spread |
-|---|---|---|---|---|---|
-| gsoc-2018 | 263.4 | 264.2→ see note | **+7.8%** | +8.3, +8.9, +3.8 | 5.1pp |
-| twitter.json | 797.3 | 842.1 | **+3.8%** | +4.6, +2.6, +4.2 | 2.0pp |
-| citm_catalog | 423.7 | 424.4 | **+1.7%** | +2.4, +2.6, +1.7 | 0.9pp |
-| numbers.json (control) | 3046.9 | 3054.5 | +0.2% | +0.9, +0.2, +0.5 | 0.7pp |
+| corpus | baseline | patched | Δ (median of per-launch) | launch spread |
+|---|---|---|---|---|
+| gsoc-2018 (long prose values) | 263.4 (262.2, 263.4, 272.4) | 283.9 (282.7, 283.9, 286.9) | **+8.3%** (+3.8, +8.3, +8.9) | 5.1pp |
+| twitter.json (short keys+values) | 811.6 (798.9, 811.6, 821.1) | 842.1 (835.6, 842.1, 845.9) | +4.2% (+2.6, +4.2, +4.6) | 2.0pp |
+| citm_catalog.json | 417.5 (411.9, 417.5, 423.9) | 424.4 (421.7, 424.4, 434.7) | +2.4% (+1.7, +2.4, +2.6) | 0.9pp |
+| numbers.json (**control**) | 3046.9 (3027.2, 3046.9, 3048.0) | 3054.5 (3052.2, 3054.5, 3061.7) | +0.5% (+0.2, +0.5, +0.9) | 0.7pp |
 
-Direction reproduces on every corpus and every launch, and the concentration claim survives: string-heavy
-`gsoc-2018` leads, the scalar `numbers.json` control stays flat. Magnitudes drift upward relative to the
-table above for twitter/citm (+2.3 → +3.8, +0.9 → +1.7) and hold for gsoc (+7.5 → +7.8); given launch
-spreads of 0.9–5.1pp on a box that was **not idle** during the runs (load average 2.9–3.3 on 12 cores),
-the honest reading is that twitter/citm effects are small-positive and roughly at the noise floor, while
-gsoc is solidly real. Treat "+1.7%" or "+3.8%" as point estimates inside ±~2pp, not as settled ratios, and
-re-measure before quoting them anywhere that matters. Machine load is the dominant uncontrolled variable
-here -- the paired-arithmetic cancellation that makes these deltas believable does not remove contention.
+Deltas above are the **median of per-launch ratios**, computed inside each matched launch pair; the
+ratio-of-medians variant gives +7.8% / +3.8% / +1.7% / +0.2% for the same four rows. Both are
+listed because on citm_catalog they diverge (+1.7% vs +2.4%) purely from launch ordering, which is itself the
+signal that its effect sits at the noise floor. Do not quote either without the spread.
 
-Note the correction path: a *single* launch per arm would have been enough to reach the opposite sign on
-citm; three per arm with alternating order is what makes even the small deltas reportable.
+What survives replication: **the direction and the concentration**. Every launch on every corpus is positive,
+string-heavy `gsoc-2018` leads by several points, and the scalar `numbers.json` control stays flat -- which is
+what rules out general timing drift. What does not survive: any precise percentage on the key-dominated
+corpora. Their launch spreads (2.0–2.0pp) are the same order as their effects (+4.2%, +2.4%),
+and the box was **not idle** during these runs (load average 2.9–3.3 on 12 cores; paired arithmetic cancels
+level shifts between arms but cannot remove contention). Honest reading: gsoc is solidly real, twitter/citm
+are small-positive at roughly the noise floor, and `+4.2%` or `+2.4%` are point estimates carrying about
+±2pp -- re-measure on a quiet machine before quoting them anywhere consequential.
 
+Recorded plainly because a single launch per arm would have been enough to flip citm's sign in the unlucky
+direction: three paired launches with alternating order is the minimum that makes even these small deltas
+reportable, and it is why the table lists every launch instead of only a mean.
 ## Correctness pin
 
 - New boundary sweep in `StringParsingTest`: terminator, simple escape, escaped backslash, BMP escape and
