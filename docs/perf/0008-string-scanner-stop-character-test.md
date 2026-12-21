@@ -110,7 +110,7 @@ string end), which is what makes a difference in this pipeline.
 
 Earlier versions of this entry pointed at a "larger remaining lever": caching stage 1's quote and
 backslash positions so stage 2 stops rediscovering them. That lever was evaluated and rejected on
-2026-12-21 -- see [0010](0010-cached-quote-positions-from-stage-one.md): median string length in
+2026-12-21 — see [0010](0010-cached-quote-positions-from-stage-one.md): median string length in
 these corpora (8-11 B) fits inside one vector width, and 67.6% of the bytes in the one long-string
 corpus lie inside escaped strings that must be walked anyway, while the side buffer would add ~0.5
 B of traffic per input byte.
