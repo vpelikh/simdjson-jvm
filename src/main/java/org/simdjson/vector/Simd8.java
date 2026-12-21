@@ -304,6 +304,21 @@ public final class Simd8 {
     }
 
     /**
+     * Pack the per-lane result of {@code a == x || a == y} into one bitmask (each bit = one lane).
+     *
+     * <p>The two comparisons are merged into a single {@link jdk.incubator.vector.VectorMask} and
+     * extracted once. That matters: there is no mask-to-GPR {@code movemask} on AArch64, so every
+     * {@code VectorMask.toLong()} materializes the predicate through memory, which is the dominant
+     * cost of a classification kernel — while merging masks with {@code or} stays a single register
+     * operation. Two separate extractions therefore cost roughly twice as much as this one, for the
+     * same information whenever the caller only needs "is this lane either of the two bytes" (the
+     * stage-2 string scanner, which tests each lane for {@code '"'} or {@code '\'}).
+     */
+    public static long eqAnyToBitmask(ByteVector a, ByteVector x, ByteVector y) {
+        return a.compare(VectorOperators.EQ, x).or(a.compare(VectorOperators.EQ, y)).toLong();
+    }
+
+    /**
      * Pack the per-lane result of unsigned {@code a <= 0x1F} into a bitmask (one bit per lane).
      * The unsigned test is done without materializing a bound vector by biasing with 0x80.
      * Small and self-contained so vector-API consumers can stay inlined.

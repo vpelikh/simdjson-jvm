@@ -5,15 +5,33 @@ import org.simdjson.vector.Simd8;
 import jdk.incubator.vector.ByteVector;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 
 /**
- * The SIMD {@code backslash_and_quote} string scanner: finds the first backslash and quote in a
- * chunk of the string body, copying the chunk into the destination. Port of the C++ per-architecture
- * {@code backslash_and_quote} in {@code *stringparsing_defs.h}.
+ * The SIMD {@code backslash_and_quote} string scanner: finds the first character the escape scanner
+ * stops on (a quote or a backslash) within a chunk of the string body, copying the bytes it examined
+ * into the destination. Port of the C++ per-architecture {@code backslash_and_quote} in
+ * {@code *stringparsing_defs.h}.
  *
  * <p>The scanner adapts to the host SIMD lane width ({@link Simd8#SIZE}) and reproduces each
- * architecture's {@code BYTES_PROCESSED} (arm64/westmere/haswell = 32, icelake = 64). It implements
- * the {@link #scan} contract used by {@link StringParsing#parseString}.
+ * architecture's {@code BYTES_PROCESSED} window (arm64/westmere/haswell = 32, icelake = 64), which is
+ * also what {@link #bytesProcessed()} reports and what {@link StringParsing} advances by when the scan
+ * comes back {@link #ACTION_NONE}. It implements the {@link #scan} contract used by
+ * {@link StringParsing#parseString}.
+ *
+ * <p>Two refinements over the literal C++ port this replaced: the quote test and the backslash test
+ * are merged into one vector mask so a chunk costs a single mask extraction instead of two, and the
+ * scan returns at the first window chunk holding a stop character instead of examining the whole
+ * window. Both cut work without changing results: the caller only ever consumes "the first stop
+ * character and whether it was a quote or a backslash", and bytes past that character are never read
+ * out of the destination (the unescaped length is derived from the returned index alone). On a corpus
+ * of short object keys — where the terminating quote sits inside the first 16 bytes — the second
+ * point means one masked load/store/compare instead of two of each.
+ *
+ * <p>Measured deltas, the async-profiler attribution and the corpora where this did <em>not</em> move
+ * the needle: {@code docs/perf/0008-string-scanner-stop-character-test.md}. Why the analogous
+ * "remove the bounds checks" idea in stage 1 paid nothing is
+ * {@code docs/perf/0009-removing-checks-not-touches-does-not-pay.md}.
  *
  * <p>Because the {@link StringParsing} loop uses at most one index per iteration (the quote
  * position when a quote comes first, the backslash position otherwise), {@link #scan} returns a
@@ -61,8 +79,21 @@ public final class BackslashAndQuote {
     }
 
     /**
-     * Copy {@code bytesProcessed()} bytes from {@code src} to {@code dst} and locate the first
-     * backslash and first quote among them.
+     * Copy the scanned part of a {@code bytesProcessed()}-sized chunk from {@code src} to
+     * {@code dst} and locate the first character the escape scanner stops on — whichever of
+     * {@code '"'} or {@code '\'} comes first.
+     *
+     * <p>Chunks are examined oldest-first and the scan returns at the first chunk holding such a
+     * character, so a string that terminates inside the first chunk never pays for the rest of the
+     * window: those bytes are neither read nor written to {@code dst}. Everything below the reported
+     * index is always copied, and a {@link #ACTION_NONE} result means the whole window was.
+     *
+     * <p>The membership test merges both characters into one vector mask and extracts it once.
+     * AArch64 has no mask-to-GPR {@code movemask}, so each {@code VectorMask.toLong()} spills the
+     * predicate through memory; testing for the quote and the backslash separately doubled that cost
+     * for information the caller only consumes as "the first stop character, whatever it is".
+     * Deciding <em>which</em> character it is costs one scalar byte load, only on the iteration that
+     * actually finds one.
      *
      * @param src source segment (readable for {@code bytesProcessed()} bytes, plus padding)
      * @param srcPos source byte offset
@@ -75,60 +106,24 @@ public final class BackslashAndQuote {
      *         it is meaningless for {@link #ACTION_NONE}.
      */
     public static long scan(MemorySegment src, long srcPos, MemorySegment dst, long dstPos) {
-        // Port of the C++ backslash_and_quote::copy_and_find: copy the chunk(s) covering
-        // BYTES_PROCESSED bytes to dst and pack their backslash/quote bitmasks into a bitmask
-        // where bit i (0..bytesProcessed-1) is the position in the block.
-        long bsBits;
-        long quoteBits;
-        if (Simd8.SIZE == 16) {
-            // Specialized 16-byte-lane path (arm64/NEON, the "two 16-byte simd8" kernel):
-            // exactly two chunks, packed with hardcoded shifts. Avoids the general loop's
-            // per-chunk variable-shift + OR. Simd8.SIZE is a final, so the JIT folds this
-            // branch away on a 16-byte host.
-            ByteVector c0 = Simd8.load(src, srcPos);
-            ByteVector c1 = Simd8.load(src, srcPos + 16);
-            Simd8.store(c0, dst, dstPos);
-            Simd8.store(c1, dst, dstPos + 16);
-            // Each 16-lane toBitmask() is 16 bits; keep the low-half mask for parity with the
-            // C++ packing, and shift the second half up into bits 16..31. eqToBitmask avoids
-            // the eq()->bytes->mask round-trip (several x faster on the hot path).
-            bsBits = (Simd8.eqToBitmask(c0, Simd8.SPLAT_BACKSLASH) & 0xFFFF)
-                   | (Simd8.eqToBitmask(c1, Simd8.SPLAT_BACKSLASH) << 16);
-            quoteBits = (Simd8.eqToBitmask(c0, Simd8.SPLAT_QUOTE) & 0xFFFF)
-                      | (Simd8.eqToBitmask(c1, Simd8.SPLAT_QUOTE) << 16);
-        } else {
-            // General path for wider (haswell 32, icelake 64) or narrower lanes: one chunk per
-            // Simd8.SIZE, packing each bitmask at its lane offset.
-            long b = 0;
-            long q = 0;
-            for (int i = 0; i < NUM_CHUNKS; i++) {
-                ByteVector chunk = Simd8.load(src, srcPos + (long) i * Simd8.SIZE);
-                Simd8.store(chunk, dst, dstPos + (long) i * Simd8.SIZE);
-                b |= Simd8.eqToBitmask(chunk, Simd8.SPLAT_BACKSLASH) << ((long) i * Simd8.SIZE);
-                q |= Simd8.eqToBitmask(chunk, Simd8.SPLAT_QUOTE) << ((long) i * Simd8.SIZE);
+        // Port of the C++ backslash_and_quote::copy_and_find, narrowed to one stop-character test.
+        // NUM_CHUNKS and Simd8.SIZE are finals, so this loop folds to straight-line code per width:
+        // two chunk tests on the 16-byte-lane hosts (arm64 NEON / SSE = the C++ "two simd8" kernel).
+        for (int i = 0; i < NUM_CHUNKS; i++) {
+            final long off = (long) i * Simd8.SIZE;
+            ByteVector chunk = Simd8.load(src, srcPos + off);
+            Simd8.store(chunk, dst, dstPos + off);
+            long stopBits = Simd8.eqAnyToBitmask(chunk, Simd8.SPLAT_QUOTE, Simd8.SPLAT_BACKSLASH);
+            if (stopBits != 0) {
+                // The lowest set bit is the first stop character of the window, so this reproduces
+                // the C++ branch structure exactly: a quote below the first backslash is
+                // has_quote_first, anything else reached first is has_backslash. Which of the two it
+                // was needs one byte, read only here.
+                final int index = (int) (Long.numberOfTrailingZeros(stopBits) + off);
+                final int ch = src.get(ValueLayout.JAVA_BYTE, srcPos + index) & 0xff;
+                return (ch == '"' ? ACTION_QUOTE_FIRST : ACTION_BACKSLASH) | ((long) index << 2);
             }
-            bsBits = b;
-            quoteBits = q;
         }
-        int action;
-        int index;
-        // has_quote_first: a quote strictly before the first backslash — identical on every
-        // architecture: ((bs_bits - 1) & quote_bits) != 0.
-        if (((bsBits - 1) & quoteBits) != 0) {
-            action = ACTION_QUOTE_FIRST;
-            index = Long.numberOfTrailingZeros(quoteBits);
-        } else if (bsBits != 0) {
-            // A backslash with no earlier quote. C++ reads has_backslash as bs_bits != 0
-            // (arm64/westmere) or ((quote_bits - 1) & bs_bits) != 0 (icelake); the icelake
-            // form exists only because it is consulted when has_quote_first is false, where
-            // the two are equivalent (a backslash not preceded by a quote is always below the
-            // first quote). So bs_bits != 0 suffices for every width here.
-            action = ACTION_BACKSLASH;
-            index = Long.numberOfTrailingZeros(bsBits);
-        } else {
-            action = ACTION_NONE;
-            index = 0;
-        }
-        return action | ((long) index << 2);
+        return ACTION_NONE;
     }
 }
