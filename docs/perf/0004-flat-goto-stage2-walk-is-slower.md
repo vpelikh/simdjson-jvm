@@ -109,11 +109,56 @@ above applies unchanged -- the CI numbers bound nothing about per-walk cost eith
 (`numbers.json` stage1And2 ±45.2 ops/s on x86 against ±29.0 recursive) is why single-point reads of this
 table would be over-reading it; only the significant cells say anything.
 
-**What CI cannot tell us, and why the job label misleads.** `wide-benchmark.yml` names its x86 matrix entry
-"x86-64 (AVX2/AVX-512)", but the runner self-reports only `avx avx2` (checked on this run and an older one;
-arm64 reports `asimd`). So across nine green runs, **no AVX-512 host has ever been measured**, and the
-wider-lane hypothesis behind `be1974c` -- that 512-bit dispatch might flip the verdict -- remains exactly as
-untested as when this file first flagged it. Recovering these tables:
+## The wider-lane question, answered from the archived runs
+
+That was the whole reason `be1974c` shipped this workflow -- whether 512-bit lanes amortise the flat walk's
+per-token dispatch and flip the verdict -- and it is answerable from nine completed runs with no new
+measurement. Each job's CPU-feature step prints `/proc/cpuinfo`; grouping the strictly-paired within-run
+ratios by what those hosts really expose gives six runs on genuine AVX-512 images (`avx512f/bw/cd/dq/vl/
+ifma/vbmi`) and three on AVX2-only:
+
+| corpus | benchmark | AVX-512 host (median, n=6) | AVX2-only host (median, n=3) |
+|---|---|---|---|
+| citm_catalog | full parse | **-10.5%** (-12.0 .. -7.8) | **-12.4%** (-12.5 .. -10.9) |
+| citm_catalog | stage1And2 | **-13.9%** (-18.0 .. -11.2) | **-12.5%** (-12.5 .. -11.2) |
+| twitter.json | full parse | **-6.2%** (-8.9 .. -1.7) | -3.7% (-5.0 .. -3.4) |
+| twitter.json | stage1And2 | **-7.2%** (-8.9 .. -4.6) | -4.7% (-6.6 .. -3.5) |
+| numbers.json | full parse | -0.5% (-2.6 .. +0.4) | -1.5% (-1.7 .. -1.3) |
+| numbers.json | stage1And2 | -2.5% (-4.4 .. +3.5) | -3.8% (-4.7 .. -3.7) |
+| gsoc-2018 | full parse | **+0.9%** (-5.5 .. +3.1) | **+1.6%** (+0.1 .. +2.9) |
+| gsoc-2018 | stage1And2 | +0.1% (-1.6 .. +3.5) | +1.0% (-2.4 .. +4.7) |
+
+Every ratio is computed inside a single job, where both arms share one physical host, so absolute cross-host
+throughput differences cancel entirely -- they are enormous, the same corpus reading 1238 vs 696 ops/s on
+different VM generations -- and pooling raw scores across hosts before dividing once compares machines rather
+than code paths. That is precisely how my first pass over these logs behaved.
+
+Conclusions:
+
+1. **Wider lanes do not rescue the flat walk.** On AVX-512 hosts the heavy cases stay firmly negative
+   (`citm_catalog` -10.5% parse / -13.9% combined; `twitter` -6.2/-7.2%), and where AVX-512 differs from
+   AVX2-only it is by being *worse* for flat, not better. The hypothesis that motivated `be1974c` is refuted
+   at the pipeline level, and the recursive default now rests on paired CI data spanning AVX2, AVX-512 and
+   arm64/NEON instead of one M2 box. As before, these bound nothing about per-walk cost.
+2. **`gsoc-2018` mildly favours flat at every lane width** -- positive in all four groupings (+0.1..+1.6%) --
+   but individual runs reach -5.5%, so it reads as "no penalty observed here", not "flat wins".
+3. `numbers.json` stays inside roughly +/-4% with many near-zero runs: a weak case either way.
+
+**Withdrawn.** An earlier revision of this section asserted that "across nine green runs, no AVX-512 host has
+ever been measured" and that the matrix label `x86-64 (AVX2/AVX-512)` oversold the runners. Both statements
+were wrong: the hosted fleet is genuinely heterogeneous and the label is accurate. They survived because two
+instrumentation errors compounded, and each error looked like a clean result at the time:
+
+- **Echoed script text read as program output.** The runner prefixes every echoed command line with the ANSI
+  colour sequence `\033[36;1m`. Filtering on substrings alone therefore matched the pattern text inside the
+  feature grep itself (`grep -m1 -o 'avx512[a-z]*|avx2|...'`), once yielding "AVX-512 everywhere"; then,
+  reading only truncated context windows around the step header, the opposite. Splitting each log line on the
+  tab-delimited field and discarding colour-prefixed lines leaves only genuine program output -- which is what
+  the host classes above are built from.
+- **Cross-host pooling.** Averaging raw `ops/s` across VM generations and taking one ratio compared machines
+  instead of code paths, so per-run ranges are published beside every median.
+
+Recovering these tables:
 
 ```bash
 RUN=$(gh run list --workflow "Wide-host benchmark" --branch main --status success --limit 1 \
