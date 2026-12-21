@@ -35,6 +35,7 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
     keep a single line recording what was previously claimed and how far off it was. Splitting this
     into a second entry only gives baseless prose a permanence it never earned, leaves the wrong
     figure as the headline sentence people skim and quote, and costs a file per correction.
+- Prose uses an em dash (—); earlier files also contain bare `--`, which GitHub renders literally. Convert opportunistically when editing a file, without sweeping unrelated ones.
 - Every file states **provenance**: figures copied from a commit body, output of the repro command
   in the file itself, or an in-code claim that predates this directory (marked as needing
   re-measurement). Do not let an estimate silently become a measurement.

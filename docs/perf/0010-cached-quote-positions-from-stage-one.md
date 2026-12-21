@@ -1,6 +1,6 @@
 # 0010. Caching stage 1's quote positions for stage 2 does not pay
 
-- Status: **not implemented** -- rejected by ceiling analysis before any plumbing was written
+- Status: **not implemented** — rejected by ceiling analysis before any plumbing was written
 - Area: stage 1 → stage 2 interface, string scanning (`JsonStringScanner` → `BackslashAndQuote`)
 - Host / JDK: Apple M2 Pro, OpenJDK 25.0.4.1 aarch64, NEON 128-bit species
   (`ByteVector.SPECIES_PREFERRED.length() == 16`)
@@ -17,7 +17,7 @@ and forms `quote = in.eq('"') & ~escaped` plus the `prefixXor` running `inString
 (`JsonStringBlock(escaped, quote, inString)`). Those words are consumed to blank string interiors out of the
 structural bitmasks and then discarded. `BackslashAndQuote.scan` afterwards re-finds quotes and backslashes
 per chunk while copying. So: persist stage 1's masks, let stage 2 walk bit positions instead of testing each
-chunk, and -- when a string contains no escapes at all -- replace the copy loop with one bulk
+chunk, and — when a string contains no escapes at all — replace the copy loop with one bulk
 `MemorySegment.copy`, knowing where the terminator sits up front.
 
 ## What it would cost, and what it could save
@@ -63,12 +63,12 @@ Measured string-length distributions (`c++/jsonexamples`, tokenizer pass over ra
 Two facts kill the design, independently:
 
 1. **Median string length is at or below one vector width.** Half of all strings never enter the chunk loop
-   more than once, so the thing being cached saves nothing for them -- while the side buffer still costs
+   more than once, so the thing being cached saves nothing for them — while the side buffer still costs
    0.5 B of traffic per input byte unconditionally. For key-dominated documents (`citm_catalog`: p95 = 16 B,
    zero escapes) the tax buys literally nothing: no escape-free short string can use bulk memcpy profitably
    (rows 8/11/16 above are negative), and the stop test is never repeated.
-2. **Where strings genuinely are long, they are full of escapes.** On `gsoc-2018` -- the only corpus whose
-   p95 (505 B) makes bulk copying attractive -- 67.6% of string bytes live inside escaped strings. Those must
+2. **Where strings genuinely are long, they are full of escapes.** On `gsoc-2018` — the only corpus whose
+   p95 (505 B) makes bulk copying attractive — 67.6% of string bytes live inside escaped strings. Those must
    visit every backslash regardless of what the tape says about the terminator, so the SIMD walk continues
    chunk by chunk anyway. A cached end quote skips at most the last search, which for those lengths is one
    of many iterations.
