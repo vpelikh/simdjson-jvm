@@ -1,0 +1,39 @@
+name: Docs structure check
+
+# Guards the findings index and every entry's table/heading/link structure. Added after two bugs of this
+# family shipped unnoticed: #9's index rows landed below the last Conventions bullet, where CommonMark
+# treats them as a lazy list continuation -- GitHub printed literal `| ... |` text instead of rows, so the
+# index silently claimed seven entries while nine files existed. A later reader counted them, not a check.
+
+on:
+  push:
+    paths:
+      - 'docs/perf/**'
+      - '.github/scripts/check_perf_docs.py'
+      - '.github/workflows/docs-perf-check.yml'
+  pull_request:
+    paths:
+      - 'docs/perf/**'
+      - '.github/scripts/check_perf_docs.py'
+      - '.github/workflows/docs-perf-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-perf-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: findings index and entry structure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Structure check
+        run: python .github/scripts/check_perf_docs.py --dir docs/perf
