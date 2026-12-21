@@ -40,6 +40,32 @@ class StringParsingTest {
         assertEquals(expected, parse(body));
     }
 
+    /**
+     * The stop-character scan advances one SIMD lane width at a time and returns inside the first
+     * chunk that holds a quote or a backslash, so equivalence with the fixed-window C++ scan it
+     * replaces is decided by the boundaries: the last lane of a chunk, the last lane of the window,
+     * and escapes whose payload lands in the following chunk. Sweep every offset rather than a few.
+     */
+    @Test
+    void stopCharactersOnEveryChunkAndWindowBoundary() {
+        for (int i = 0; i <= 96; i++) {
+            String pad = "x".repeat(i);
+            byte[] p = pad.getBytes(StandardCharsets.UTF_8);
+            // Terminator at offset i: exercises chunk 0, the chunk/window boundary and beyond.
+            assertParses(pad, p);
+            // Simple escape at offset i, then a terminator after it.
+            assertParses(pad + "\t", (pad + "\\t").getBytes(StandardCharsets.UTF_8));
+            // An escaped backslash right before the terminator: the pair straddles whatever chunk
+            // the backslash sits in when i is a multiple of the lane width minus one.
+            assertParses(pad + "\\", (pad + "\\\\").getBytes(StandardCharsets.UTF_8));
+            // Unicode escape at offset i, and one whose surrogate pair crosses the boundary.
+            assertParses(pad + "A", (pad + "\\u0041").getBytes(StandardCharsets.UTF_8));
+            assertParses(pad + "\uD83D\uDE00", (pad + "\\ud83d\\ude00").getBytes(StandardCharsets.UTF_8));
+            // Escape, then more text and the terminator several chunks later.
+            assertParses(pad + "\n" + "y".repeat(40), (pad + "\\n" + "y".repeat(40)).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
     @Test
     void simpleStringNoEscapes() {
         assertParses("hello", "hello".getBytes(StandardCharsets.UTF_8));

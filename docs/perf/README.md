@@ -41,3 +41,5 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 - Numbers need host, JDK and the JMH invocation, so a later run can tell "different machine" from
   "different code".
 - Negative results belong here too, ideally before someone spends a week reproducing them.
+| [0008-string-scanner-stop-character-test](0008-string-scanner-stop-character-test.md) | Replacing the string scanner's three stop-char tests with one `testMasterMask` wins | stage 2 / string scanning | landed on this branch; measured claim pending re-run against merged main |
+| [0009-removing-checks-not-touches-does-not-pay](0009-removing-checks-not-touches-does-not-pay.md) | Removing validator checks the scanner never touches buys nothing measurable | stage 2 / validator | dead end; directional |
