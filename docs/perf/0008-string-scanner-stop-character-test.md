@@ -37,6 +37,9 @@ those stores is safe, and it also stops reading past the end of short strings.
 
 ## Measured
 
+*Baseline here was the pre-key-decode tree; the figures were re-measured against current `main` under*
+*[Replication against merged main](#replication-against-merged-main-2026-12-21)* -- quote that table, not this one.
+
 Means of two alternating rounds; per-round score ± JMH 99.9% confidence interval. Pipeline arm, ops/s:
 
 | corpus | baseline | patched | delta |
