@@ -1,6 +1,6 @@
 # 0008. One stop-character test per chunk in the string scanner
 
-- Status: landed (`perf(stage2)` on this branch)
+- Status: landed (#9), re-measured against merged `main` in the replication table below
 - Area: stage 2 / string unescaping (`BackslashAndQuote.scan`, `StringParsing.parseString`)
 - Host: Apple M2 Pro (12 cores, NEON 128-bit species), JDK 25.0.4.1, aarch64
 - Suite / invocation: `JacksonMaterializeBenchmark -p impl=simdjson_dom` — pipeline-only arm, so no
@@ -81,7 +81,7 @@ signal that its effect sits at the noise floor. Do not quote either without the 
 What survives replication: **the direction and the concentration**. Every launch on every corpus is positive,
 string-heavy `gsoc-2018` leads by several points, and the scalar `numbers.json` control stays flat -- which is
 what rules out general timing drift. What does not survive: any precise percentage on the key-dominated
-corpora. Their launch spreads (2.0–2.0pp) are the same order as their effects (+4.2%, +2.4%),
+corpora. Their launch spreads (2.0pp and 0.9pp) are the same order as their effects (+4.2%, +2.4%),
 and the box was **not idle** during these runs (load average 2.9–3.3 on 12 cores; paired arithmetic cancels
 level shifts between arms but cannot remove contention). Honest reading: gsoc is solidly real, twitter/citm
 are small-positive at roughly the noise floor, and `+4.2%` or `+2.4%` are point estimates carrying about
@@ -90,6 +90,7 @@ are small-positive at roughly the noise floor, and `+4.2%` or `+2.4%` are point 
 Recorded plainly because a single launch per arm would have been enough to flip citm's sign in the unlucky
 direction: three paired launches with alternating order is the minimum that makes even these small deltas
 reportable, and it is why the table lists every launch instead of only a mean.
+
 ## Correctness pin
 
 - New boundary sweep in `StringParsingTest`: terminator, simple escape, escaped backslash, BMP escape and
@@ -108,7 +109,9 @@ widening the vectors would have — and unlike [0009](0009-removing-checks-not-t
 the saving was real memory traffic (fewer stores into the tape buffer, fewer speculative loads past the
 string end), which is what makes a difference in this pipeline.
 
-Remaining lever, explicitly not taken here: stage 1 already derives the quote/backslash positions that
-stage 2 rediscovers per string. Caching them would remove the second pass outright — bigger change,
-touching the escape and unicode error paths, so gate it on measurements like these rather than on the
-kernel looking redundant.
+Earlier versions of this entry pointed at a "larger remaining lever": caching stage 1's quote and
+backslash positions so stage 2 stops rediscovering them. That lever was evaluated and rejected on
+2026-12-21 — see [0010](0010-cached-quote-positions-from-stage-one.md): median string length in
+these corpora (8-11 B) fits inside one vector width, and 67.6% of the bytes in the one long-string
+corpus lie inside escaped strings that must be walked anyway, while the side buffer would add ~0.5
+B of traffic per input byte.
