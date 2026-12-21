@@ -36,8 +36,8 @@ public final class JsonStructuralIndexer {
      * Scalar UTF-8 validator, used for the non-ASCII path. The SIMD {@code Utf8Lookup4} kernel was
      * measured slower here on arm64/NEON (its {@code rearrange}-based byte shifts and materializing
      * {@code lanewise} ops dominate); a branchy scalar scan over a bulk-copied block is ~35% faster
-     * stage-1 on non-ASCII corpora (twitter) and never slower on ASCII ones. See
-     * OPTIMIZATION-FINDINGS.md.
+     * stage-1 on non-ASCII corpora (twitter) and never slower on ASCII ones. Recorded (with its
+     * provenance caveat) in {@code docs/perf/0003-stage1-scalar-utf8-beats-vector-lookup4.md}.
      */
     private final ScalarUtf8 utf8 = new ScalarUtf8();
     private final byte[] blockBytes = new byte[STEP_SIZE];
