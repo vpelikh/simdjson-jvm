@@ -128,6 +128,7 @@ directly comparable.
 | `JacksonParseBenchmark` | full-document parse + read every scalar, `@Param file` over twitter/citm/gsoc/numbers | `simdjson_dom` (reference), `simdjson_ondemand`, `jackson_tree` (`ObjectMapper.readTree` + walk), `jackson_stream` (`JsonParser.nextToken()` loop) |
 | `JacksonMaterializeBenchmark` | raw pipeline **without traversal**: bytes → each library's canonical model; arms cross-validated on root arity (`simdjson_dom` ↔ `jackson_tree`) | `simdjson_dom` (reference), `jackson_tree` |
 | `JacksonTopTweetBenchmark` | the C++ `top_tweet` workload end-to-end (find max `retweet_count <= 60`, read text + author) | `dom`, `ondemand` (as in `TopTweetBenchmark`), `jackson_tree` (tree navigation), `jackson_pojo` (`readValue` into records — Jackson's flagship data-binding path) |
+| `DomTraversalBenchmark` | *representation probe*: what does handing out an escaping `DomElement` per node cost, with parsing excluded from the timed region (see "what does the view-based DOM cost at traversal time?" below) | `viewsRecursive` (reference: foreach over `DomArray`/`DomObject`), `cursorPreorder` (`DomCursor`, stepped over raw tape slots) |
 
 Why both a traversal suite and a traversal-free one: `JacksonParseBenchmark` exercises each
 library's public read API per element, so simdjson-jvm's lazily-materialised DOM views are
@@ -138,7 +139,20 @@ metadata — the apples-to-apples pipeline measurement. Caveat for readers of `j
 counts tokens without touching payloads, and Jackson decodes string/number content lazily, so it
 acts as a structural-scan upper bound rather than an equal-work decode.
 
-Fairness rules baked into all three classes: inputs are prepared once per trial (padded buffers for
+`DomTraversalBenchmark` answers a representation question rather than a library one: it parses once per
+trial and times **only** the walk, comparing a recursive `DomArray`/`DomObject` foreach against `DomCursor`,
+which steps one mutable position over raw tape slots. Whole-operation comparisons hide this effect, because
+their denominator is almost entirely parsing ([0001](../../docs/perf/0001-jackson-baseline-and-axis-decomposition.md)).
+Both arms must agree on the leaf count -- `setup()` aborts the trial if they differ -- so a fast-but-wrong
+traversal cannot win. Findings, error-bar reading, per-shape verdicts and limits:
+[0011](../../docs/perf/0011-per-node-views-in-dom-traversal.md). Reproduce:
+
+```bash
+java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+     -jar build/libs/simdjson-jvm-jmh.jar DomTraversalBenchmark -f 2 -wi 5 -i 8 -prof gc
+```
+
+Fairness rules baked into these classes: inputs are prepared once per trial (padded buffers for
 simdjson, exact-length byte arrays for Jackson — no memcpy counted for either side); parsers and
 the `ObjectMapper` are built in `@Setup` and reused (steady state, format caches warm); every arm
 computes the *same* quantity and non-reference arms are diffed against the simdjson DOM result in

@@ -22,6 +22,7 @@ needed to avoid a wrong "optimisation" later, and links here for the numbers.
 | [0008](0008-string-scanner-stop-character-test.md) | Fusing the quote and backslash stop tests into one mask extraction won where strings are long; small-positive and noise-bound elsewhere | stage 2 / string unescaping | landed (#9), replicated vs `main` |
 | [0009](0009-removing-checks-not-touches-does-not-pay.md) | Removing bounds checks and instructions the scanner never touches bought nothing measurable | stage 1 / structural-index writes | dead end (negative result, not merged) |
 | [0010](0010-cached-quote-positions-from-stage-one.md) | Caching stage 1's quote/escape masks for stage 2 costs more traffic than the stop test it skips (median string fits one vector width) | stage 1 → 2 interface | not built (ceiling analysis) |
+| [0011](0011-per-node-views-in-dom-traversal.md) | Handing out a view per node dominated DOM traversal cost; the cursor wins on nested graphs, ties on twitter, regresses on flat scalar arrays | dom navigation | in review (PR #7); garbage elimination exact, throughput verdicts sign-only |
 
 ## Conventions
 

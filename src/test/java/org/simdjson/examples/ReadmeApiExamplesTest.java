@@ -17,6 +17,7 @@ import org.simdjson.convert.JsonConverter;
 import org.simdjson.convert.TypeReference;
 import org.simdjson.dom.Document;
 import org.simdjson.dom.DomArray;
+import org.simdjson.dom.DomCursor;
 import org.simdjson.dom.DomDocumentStream;
 import org.simdjson.dom.DomElement;
 import org.simdjson.dom.DomObject;
@@ -134,6 +135,33 @@ class ReadmeApiExamplesTest {
                 keys.add(field.key());
             }
             assertEquals(List.of("count", "max_id"), keys);
+        }
+    }
+
+    @Test
+    void domCursorSweepAndReuse() {
+        try (DomParser parser = new DomParser()) {
+            DomCursor cursor = parser.parse(CARS).cursor();
+
+            double pressures = 0;
+            int doubles = 0;
+            do {
+                if (cursor.type() == ElementType.DOUBLE) {
+                    pressures += cursor.getDouble();
+                    doubles++;
+                }
+            } while (cursor.nextInPreOrder());
+            assertEquals(12, doubles);                       // four tire pressures per car, each once
+            assertEquals(397.0, pressures, 1e-6);
+            assertTrue(cursor.isExhausted());                // a finished walk stays finished
+
+            cursor.reset(parser.parse(TWITTER_LIKE));        // same cursor, next document
+            List<String> topFields = new ArrayList<>();
+            for (boolean at = cursor.firstChild(); at; at = cursor.nextSibling()) {
+                assertTrue(cursor.hasKey());                 // member of an object
+                topFields.add(cursor.key());
+            }
+            assertEquals(List.of("search_metadata", "statuses"), topFields);
         }
     }
 
