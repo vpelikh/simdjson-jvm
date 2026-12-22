@@ -18,6 +18,7 @@ need `--enable-native-access=ALL-UNNAMED`). Every snippet below is exercised by
 |---|---|---|
 | Read a few fields, once | **On-Demand** (`OnDemandParser`) | Lazy; only the bytes you touch are decoded, lowest allocation |
 | Navigate freely / many passes | **DOM** (`DomParser`) | Fully materialized; random access and repeated traversal |
+| Sweep a big DOM repeatedly without producing garbage | **DOM cursor** (`DomElement.cursor()`) | One mutable position stepped over tape slots instead of a view per node |
 | Parse an NDJSON / JSON-seq stream | **Document stream** (`parseMany` / `iterateMany`) | Batched, bounded memory; one document at a time |
 | Map JSON into records/POJOs | **Convert** (`JsonConverter`, or on-demand `deserialize`) | Reflection binding, no manual navigation |
 | Typed read of one value at a path | **Compile-time JSON** (`CompileTimeJson`) | Reified generics (`List<Point>`) without a wrapper type |
@@ -139,6 +140,37 @@ try (DomParser parser = new DomParser()) {
     for (KeyValuePair field : meta) {
         String key = field.key();
         DomElement value = field.value();
+    }
+}
+```
+
+**Stepping with a cursor.** `DomElement.cursor()` returns a `DomCursor`: one mutable position over
+the same tape, moved with `firstChild()` / `nextSibling()` / `parent()` or flattened into
+`nextInPreOrder()`, instead of the fresh wrapper object every `foreach` step hands back. Reading the
+position uses `DomElement`'s typed accessors (`getString()`, `getInt64()`, `getDouble()`, …), and
+`hasKey()` / `key()` reach the member name you are standing on. What you buy is that per-pass garbage
+stops scaling with document size: a view walk produces hundreds of kilobytes of short-lived wrappers
+per megabyte of input, a cursor sweep leaves a constant behind (its ancestor stack, reused across
+`reset()`). What it costs depends on document shape, which is why both stay supported: measured on
+nested input the pre-order sweep ran 2.6x faster than iterating views, was indistinguishable from it
+on `twitter.json`, and was 19% *slower* on a wide flat array of numbers, where there was hardly a
+wrapper to remove but the extra branch per element stayed. Error bars, method, and the reproduction
+command are in [docs/perf/0011](docs/perf/0011-per-node-views-in-dom-traversal.md). Like every other
+view here, a cursor is invalidated by the next parse on its parser.
+
+```java
+try (DomParser parser = new DomParser()) {
+    DomCursor cursor = parser.parse(carsJson).cursor();
+
+    double pressures = 0;                                  // preorder sweep: each leaf once
+    do {
+        if (cursor.type() == ElementType.DOUBLE) { pressures += cursor.getDouble(); }
+    } while (cursor.nextInPreOrder());
+
+    cursor.reset(parser.parse(tweetsJson));                // reuse the cursor's ancestor stack
+    List<String> topFields = new ArrayList<>();
+    for (boolean at = cursor.firstChild(); at; at = cursor.nextSibling()) {
+        topFields.add(cursor.key());                       // tweetsJson is an object: keys exist
     }
 }
 ```
